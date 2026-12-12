@@ -1,0 +1,96 @@
+name: Linux smoke
+
+on:
+  push:
+    branches: ['linux-smoke']
+  workflow_dispatch:
+
+jobs:
+  linux-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb libfuse2
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+      - name: Build with PyInstaller
+        run: |
+          pyinstaller --onefile --noconsole --name NITREWRITTEN \
+            --add-data "resources:resources" --add-data "resources/tools:tools" nwnmods.py
+      - name: CLI version and help
+        run: |
+          dist/NITREWRITTEN --version
+          dist/NITREWRITTEN --help
+      - name: Install a ZIP through the frozen binary
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          p = Path('sample.zip')
+          with zipfile.ZipFile(p, 'w') as z:
+              z.writestr('hak/test.hak', b'hello')
+          Path('smoke-user').mkdir(exist_ok=True)
+          PY
+          dist/NITREWRITTEN --user smoke-user install sample.zip --name smoke --force
+          dist/NITREWRITTEN --user smoke-user list
+          test -f smoke-user/hak/test.hak
+      - name: GUI starts under Xvfb
+        run: |
+          set +e
+          timeout 10s xvfb-run -a dist/NITREWRITTEN --user smoke-user gui > gui.out 2> gui.err
+          code=$?
+          echo "exit=$code"
+          cat gui.out
+          cat gui.err
+          if [ "$code" -ne 124 ]; then
+            echo "GUI did not stay running"
+            exit 1
+          fi
+      - name: Build AppImage
+        run: |
+          set -e
+          APPDIR=NITREWRITTEN.AppDir
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+          cp dist/NITREWRITTEN "$APPDIR/usr/bin/NITREWRITTEN"
+          chmod +x "$APPDIR/usr/bin/NITREWRITTEN"
+          cp resources/pluma.desktop "$APPDIR/NITREWRITTEN.desktop"
+          cp resources/pluma.desktop "$APPDIR/usr/share/applications/NITREWRITTEN.desktop"
+          cp resources/pluma.svg "$APPDIR/NITREWRITTEN.svg"
+          cp resources/pluma.svg "$APPDIR/pluma.svg"
+          cp resources/pluma.svg "$APPDIR/usr/share/icons/hicolor/512x512/apps/NITREWRITTEN.svg"
+          cp resources/pluma.svg "$APPDIR/usr/share/icons/hicolor/512x512/apps/pluma.svg"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          SELF=$(readlink -f "$0")
+          HERE=$(dirname "$SELF")
+          export PATH="$HERE/usr/bin:$PATH"
+          exec "$HERE/usr/bin/NITREWRITTEN" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool "$APPDIR" NITREWRITTEN-x86_64.AppImage
+      - name: AppImage CLI and GUI
+        run: |
+          ./NITREWRITTEN-x86_64.AppImage --appimage-extract-and-run --version
+          ./NITREWRITTEN-x86_64.AppImage --appimage-extract-and-run --help
+          set +e
+          timeout 10s xvfb-run -a ./NITREWRITTEN-x86_64.AppImage --appimage-extract-and-run --user smoke-user gui > app.out 2> app.err
+          code=$?
+          echo "exit=$code"
+          cat app.out
+          cat app.err
+          if [ "$code" -ne 124 ]; then
+            echo "AppImage GUI did not stay running"
+            exit 1
+          fi
