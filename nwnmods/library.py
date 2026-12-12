@@ -610,7 +610,7 @@ class Library:
 
     def ffmpeg_available(self):
         import shutil as _sh
-        cfg = load_cfg() if False else None
+        cfg = None
         try:
             from .config import load_cfg as _lc
             cfg = _lc()
