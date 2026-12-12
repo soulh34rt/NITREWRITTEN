@@ -74,6 +74,17 @@ def group_conflicts(report: dict) -> dict:
     return {n: {o: sorted(fs) for o, fs in b.items()} for n, b in out.items()}
 
 
+def skipped_report(skipped, limit: int = 10) -> list:
+    """Lines describing files an install skipped because they already existed (shared by CLI and GUI)."""
+    if not skipped:
+        return []
+    lines = [f"{len(skipped)} file(s) skipped because they already exist (not overwritten):"]
+    lines += [f"    {f}" for f in skipped[:limit]]
+    if len(skipped) > limit:
+        lines.append(f"    ... and {len(skipped) - limit} more")
+    return lines
+
+
 class Err(Exception):
     pass
 

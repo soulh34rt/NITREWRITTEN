@@ -25,7 +25,7 @@ from . import files as _files
 from . import vault as _vault
 from ._common import (AUTHOR, Err, REPO_URL, STATE_COLORS, STATE_LABELS, STATE_SYMBOLS,
                       STEAM_APPID_EE, SYS, VERSION, about_text, conflict_partners,
-                      group_conflicts, mod_state)
+                      group_conflicts, mod_state, skipped_report)
 from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch, launch_preferred,
                         open_path, other_bases, safe_dirs, select_game, steam_libraries,
                         steam_workshop_items)
@@ -112,8 +112,9 @@ def _ask_conflict(policy, conf):
 def basic_install(paths, cfg, on_conflict=None, games=None):
     """Install `paths` into the preferred installation without needing the full GUI.
 
-    Returns a list of (path, installed_name, error): `error` is None on success, and
-    `installed_name` is None when it failed. Raises Err if no installation is available.
+    Returns a list of (path, installed_name, error, skipped): `error` is None on success, and
+    `installed_name` is None when it failed; `skipped` lists the files that already existed and
+    were not overwritten. Raises Err if no installation is available.
     """
     games = games if games is not None else detect_all(cfg)
     game = select_game(games, cfg)
@@ -127,9 +128,9 @@ def basic_install(paths, cfg, on_conflict=None, games=None):
     for p in paths:
         try:
             n = lib.install(p, None, lower, on_conflict or (lambda conf: _ask_conflict(policy, conf)))
-            results.append((p, n, None))
+            results.append((p, n, None, list(lib.last_skipped)))
         except Err as e:
-            results.append((p, None, str(e)))
+            results.append((p, None, str(e), list(lib.last_skipped)))
     return results
 
 
@@ -1021,7 +1022,12 @@ def run_gui(initial_user=None):
                 n = self.guard(self.lib.install, p, None, self.v_lower.get(), self.ask_conflict)
                 if n:
                     self.log(f"\u2714 Installed: {n}")
+                    self._log_skipped()
             self.refresh_all()
+
+        def _log_skipped(self):
+            for line in skipped_report(self.lib.last_skipped):
+                self.log(line)
 
         def install_files(self):
             if not self._need_lib():
@@ -1414,6 +1420,7 @@ def run_gui(initial_user=None):
                 shutil.rmtree(tmp, ignore_errors=True)
                 if n:
                     self.log(f"\u2714 Installed from Vault: {n}")
+                    self._log_skipped()
                     self.refresh_all()
             
             def fail(e):
@@ -1482,9 +1489,10 @@ def run_gui(initial_user=None):
             except Err as e:
                 messagebox.showerror("Install mod", str(e), parent=root)
                 return
-            ok = [f"\u2714 {n}" for _p, n, err in results if not err]
-            bad = [f"\u2718 {Path(p).name}: {err}" for p, _n, err in results if err]
-            msg = "\n".join(ok + bad)
+            ok = [f"\u2714 {n}" for _p, n, err, _sk in results if not err]
+            bad = [f"\u2718 {Path(p).name}: {err}" for p, _n, err, _sk in results if err]
+            skipped = [f for _p, _n, _err, sk in results for f in sk]
+            msg = "\n".join(ok + bad + ([""] + skipped_report(skipped) if skipped else []))
             (messagebox.showwarning if bad else messagebox.showinfo)("Install mod", msg, parent=root)
 
         def basic_launch_ui():

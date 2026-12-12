@@ -1149,7 +1149,7 @@ def test_basic_install_installs_into_preferred_installation(tmp_path):
     bad = tmp_path / "missing.zip"
     games = [detection.Game(root, "Diamond", "GOG", user)]
     res = gui.basic_install([zp, bad], {"last": str(root)}, games=games)
-    assert [(Path(p).name, bool(n), bool(e)) for p, n, e in res] == [("m.zip", True, False), ("missing.zip", False, True)]
+    assert [(Path(p).name, bool(n), bool(e)) for p, n, e, _sk in res] == [("m.zip", True, False), ("missing.zip", False, True)]
     assert (user / "hak" / "foo.hak").read_bytes() == b"content"
 
 
@@ -1182,6 +1182,63 @@ def test_set_basic_mode_stores_a_real_bool_and_keeps_other_settings():
     assert out is cfg and cfg["basic_mode"] is True and cfg["lowercase"] is False
     assert config.basic_mode_enabled({"basic_mode": 0}) is False
     assert config.basic_mode_enabled({}) is False
+
+
+# --------------------------------------------------------------------------- skipped files are reported
+
+def _conflicting_mods(tmp_path, shared=3):
+    members_a = [(f"hak/s{i}.hak", b"a") for i in range(shared)] + [("hak/only_a.hak", b"a")]
+    members_b = [(f"hak/s{i}.hak", b"b") for i in range(shared)] + [("hak/only_b.hak", b"b")]
+    return make_zip(tmp_path / "a.zip", members_a), make_zip(tmp_path / "b.zip", members_b)
+
+
+def test_install_without_force_reports_skipped_count(lib, tmp_path):
+    za, zb = _conflicting_mods(tmp_path)
+    lib.install(za)
+    assert lib.last_skipped == []
+    lib.install(zb, on_conflict=lambda c: "skip")
+    assert sorted(lib.last_skipped) == ["hak/s0.hak", "hak/s1.hak", "hak/s2.hak"]
+    assert "hak/only_b.hak" in lib.mods["b"]["files"]
+    # a clean install resets the report
+    zc = make_zip(tmp_path / "c.zip", [("hak/c.hak", b"c")])
+    lib.install(zc)
+    assert lib.last_skipped == []
+
+
+def test_install_overwrite_reports_nothing_skipped(lib, tmp_path):
+    za, zb = _conflicting_mods(tmp_path)
+    lib.install(za)
+    lib.install(zb, on_conflict=lambda c: "overwrite")
+    assert lib.last_skipped == []
+
+
+def test_skipped_report_truncates_with_and_x_more():
+    from nwnmods._common import skipped_report
+    assert skipped_report([]) == []
+    lines = skipped_report([f"hak/f{i}.hak" for i in range(13)], limit=10)
+    assert lines[0].startswith("13 file(s) skipped")
+    assert len(lines) == 1 + 10 + 1
+    assert lines[-1].strip() == "... and 3 more"
+    assert len(skipped_report(["a", "b"], limit=10)) == 3  # header + 2, no 'more' line
+
+
+def test_cli_install_without_force_lists_skipped_files(tmp_path, user_dir, capsys):
+    za, zb = _conflicting_mods(tmp_path, shared=12)
+    nwnmods.cli(["--user", str(user_dir), "install", str(za)])
+    capsys.readouterr()
+    nwnmods.cli(["--user", str(user_dir), "install", str(zb)])  # no --force; must not raise (exit code unchanged)
+    out = capsys.readouterr().out
+    assert "[OK] 'b'" in out
+    assert "[WARN] 12 file(s) skipped" in out
+    assert "... and 2 more" in out
+
+
+def test_cli_install_with_force_reports_no_skipped(tmp_path, user_dir, capsys):
+    za, zb = _conflicting_mods(tmp_path)
+    nwnmods.cli(["--user", str(user_dir), "install", str(za)])
+    capsys.readouterr()
+    nwnmods.cli(["--user", str(user_dir), "install", str(zb), "--force"])
+    assert "skipped" not in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------- 7z fallback size validation (fail closed)

@@ -2,7 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ._common import Err, VERSION, about_text
+from ._common import Err, VERSION, about_text, skipped_report
 from .config import load_cfg, save_cfg
 from .detection import Game, detect_all, launch, steam_workshop_items
 from .gui import run_gui
@@ -120,6 +120,11 @@ def cli(argv):
         n = lib.install(a.file, a.name, not a.keep_case and cfg["lowercase"],
                         lambda c: "overwrite" if a.force else "skip")
         print(f"[OK] '{n}': {len(lib.mods[n]['files'])} files")
+        rep = skipped_report(lib.last_skipped)
+        if rep:
+            print(f"[WARN] {rep[0]}")
+            for line in rep[1:]:
+                print(line)
     elif a.cmd == "list":
         for n, m in lib.mods.items():
             print(f"{'[ON]' if m['enabled'] else '[OFF]'} {n}  ({len(m['files'])} files)")

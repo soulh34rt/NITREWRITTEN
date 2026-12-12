@@ -25,6 +25,7 @@ class Library:
             except Exception as e:  # noqa: BLE001
                 sys.stderr.write(f"nwnmods: could not read manifest {self.mf}: {e!r}\n")
         self.d.setdefault("groups", {})
+        self.last_skipped = []  # files the last install() skipped because they already existed
         self._migrate()
         try:
             self.recover_playtime()
@@ -163,6 +164,7 @@ class Library:
 
     def install(self, archive, name=None, lowercase=True, on_conflict=None, source=None) -> str:
         archive = Path(archive)
+        self.last_skipped = []
         if not archive.exists():
             raise Err(f"No existe: {archive}")
         if not name:
@@ -196,6 +198,8 @@ class Library:
                 if action == "cancel":
                     raise Err("Installation canceled.")
             files, stash = self._deploy(name, items, action, self.owners())
+            deployed = set(files)
+            self.last_skipped = [r.as_posix() for _, r in items if r.as_posix() not in deployed]
         if not files:
             raise Err("Nothing was installed (everything already existed).")
         self.mods[name] = {"files": files, "stash": stash, "enabled": True,
