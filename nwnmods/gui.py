@@ -26,8 +26,9 @@ from . import vault as _vault
 from ._common import (AUTHOR, Err, REPO_URL, STATE_COLORS, STATE_LABELS, STATE_SYMBOLS,
                       STEAM_APPID_EE, SYS, VERSION, about_text, conflict_partners,
                       group_conflicts, mod_state)
-from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch,
-                        open_path, other_bases, safe_dirs, steam_libraries, steam_workshop_items)
+from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch, launch_preferred,
+                        open_path, other_bases, safe_dirs, select_game, steam_libraries,
+                        steam_workshop_items)
 from .files import (CONTENT_DIRS, DEST, IGNORE_EXT, IGNORE_NAMES, KNOWN, LOWER_DIRS,
                     download, extract, fetch_bytes, map_path, setup_7zip)
 from .library import Library
@@ -89,6 +90,47 @@ def _show_splash(root, cfg):
         except Exception:  # noqa: BLE001
             pass
         return None
+
+
+MOD_FILETYPES = [("Mods & Packages", "*.zip *.7z *.rar *.tar *.gz *.bz2 *.xz *.hak *.tlk *.mod *.erf *.nwm"),
+                 ("All Files", "*.*")]
+
+
+def _ask_conflict(policy, conf):
+    """Conflict policy shared by the advanced GUI and the basic mode window."""
+    if policy in ("overwrite", "skip"):
+        return policy
+    lines = "\n".join(f"\u2022 {r}  \u2190  {o}" for r, o in conf[:12])
+    more = f"\n\u2026 and {len(conf) - 12} more" if len(conf) > 12 else ""
+    r = messagebox.askyesnocancel(
+        "File Conflicts",
+        f"{len(conf)} file(s) already exist:\n\n{lines}{more}\n\nYes = Overwrite (with backup)\n"
+        "No = Skip them\nCancel = Abort installation")
+    return "overwrite" if r else ("skip" if r is False else "cancel")
+
+
+def basic_install(paths, cfg, on_conflict=None, games=None):
+    """Install `paths` into the preferred installation without needing the full GUI.
+
+    Returns a list of (path, installed_name, error): `error` is None on success, and
+    `installed_name` is None when it failed. Raises Err if no installation is available.
+    """
+    games = games if games is not None else detect_all(cfg)
+    game = select_game(games, cfg)
+    if game is None:
+        raise Err("No NWN installation found. Open the advanced mode and use 'Add...' to locate your game folder.")
+    ip = cfg.get("installations", {}).get(str(game.root), {})
+    lower = ip.get("lowercase", cfg.get("lowercase", True))
+    policy = ip.get("policy", cfg.get("policy", "ask"))
+    lib = Library(game.user)
+    results = []
+    for p in paths:
+        try:
+            n = lib.install(p, None, lower, on_conflict or (lambda conf: _ask_conflict(policy, conf)))
+            results.append((p, n, None))
+        except Err as e:
+            results.append((p, None, str(e)))
+    return results
 
 
 def run_gui(initial_user=None):
@@ -814,16 +856,7 @@ def run_gui(initial_user=None):
             self.refresh_splash_label()
 
         def ask_conflict(self, conf):
-            pol = self.v_policy.get()
-            if pol in ("overwrite", "skip"):
-                return pol
-            lines = "\n".join(f"\u2022 {r}  \u2190  {o}" for r, o in conf[:12])
-            more = f"\n\u2026 and {len(conf) - 12} more" if len(conf) > 12 else ""
-            r = messagebox.askyesnocancel(
-                "File Conflicts",
-                f"{len(conf)} file(s) already exist:\n\n{lines}{more}\n\nYes = Overwrite (with backup)\n"
-                "No = Skip them\nCancel = Abort installation")
-            return "overwrite" if r else ("skip" if r is False else "cancel")
+            return _ask_conflict(self.v_policy.get(), conf)
 
         # ---- instalaciones
         def detect(self, initial_user=None):
@@ -992,9 +1025,7 @@ def run_gui(initial_user=None):
         def install_files(self):
             if not self._need_lib():
                 return
-            ps = filedialog.askopenfilenames(title="Select Mod Files", filetypes=[
-                ("Mods & Packages", "*.zip *.7z *.rar *.tar *.gz *.bz2 *.xz *.hak *.tlk *.mod *.erf *.nwm"),
-                ("All Files", "*.*")])
+            ps = filedialog.askopenfilenames(title="Select Mod Files", filetypes=MOD_FILETYPES)
             if ps:
                 self.do_install(ps)
 
@@ -1436,12 +1467,35 @@ def run_gui(initial_user=None):
         root = tk.Tk()
         _show_splash(root, cfg)
         root.title("NitRewritten - Basic")
-        root.geometry("320x180")
+        root.geometry("320x230")
         ttk.Label(root, text="NitRewritten", font=("Segoe UI", 14, "bold")).pack(pady=10)
         frm = ttk.Frame(root, padding=10)
         frm.pack(fill="both", expand=True)
-        ttk.Button(frm, text="Install mod...", command=lambda: (run_gui(None), root.destroy())).pack(fill="x", pady=4)
-        ttk.Button(frm, text="Launch Game", command=lambda: None).pack(fill="x", pady=4)
+
+        def basic_install_ui():
+            ps = filedialog.askopenfilenames(parent=root, title="Select Mod Files", filetypes=MOD_FILETYPES)
+            if not ps:
+                return
+            try:
+                results = basic_install(ps, cfg)
+            except Err as e:
+                messagebox.showerror("Install mod", str(e), parent=root)
+                return
+            ok = [f"\u2714 {n}" for _p, n, err in results if not err]
+            bad = [f"\u2718 {Path(p).name}: {err}" for p, _n, err in results if err]
+            msg = "\n".join(ok + bad)
+            (messagebox.showwarning if bad else messagebox.showinfo)("Install mod", msg, parent=root)
+
+        def basic_launch_ui():
+            try:
+                launch_preferred(cfg)
+            except Err as e:
+                messagebox.showerror("Launch Game", str(e), parent=root)
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror("Launch Game", f"Could not launch the game: {e}", parent=root)
+
+        ttk.Button(frm, text="Install mod...", command=basic_install_ui).pack(fill="x", pady=4)
+        ttk.Button(frm, text="Launch Game", command=basic_launch_ui).pack(fill="x", pady=4)
         ttk.Button(frm, text="Exit", command=root.destroy).pack(fill="x", pady=4)
         ttk.Button(frm, text="Advanced >>", command=lambda: (save_cfg({**load_cfg(), "basic_mode": False}), root.destroy(), run_gui(None))).pack(fill="x", pady=4)
         root.mainloop()

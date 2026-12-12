@@ -1055,3 +1055,105 @@ def test_package_sources_have_no_mojibake_and_no_bom():
             if _MOJIBAKE_RE.search(line):
                 problems.append(f"{f.name}:{n}: {line.strip()[:80]!r}")
     assert not problems, "mojibake/BOM found:\n" + "\n".join(problems)
+
+
+# --------------------------------------------------------------------------- basic mode: launch + install
+
+def _fake_popen(monkeypatch):
+    calls = []
+
+    class FakeProc:
+        pass
+
+    def fake(cmd, **kw):
+        calls.append((cmd, kw))
+        return FakeProc()
+
+    monkeypatch.setattr("nwnmods.detection.subprocess.Popen", fake)
+    return calls
+
+
+def test_launch_diamond_windows_runs_exe_without_shell(tmp_path, monkeypatch):
+    from nwnmods import detection
+    (tmp_path / "nwmain.exe").write_bytes(b"x")
+    calls = _fake_popen(monkeypatch)
+    monkeypatch.setattr(detection, "SYS", "Windows")
+    proc = detection.launch(detection.Game(tmp_path, "Diamond", "GOG"))
+    assert proc is not None
+    cmd, kw = calls[0]
+    assert cmd == [str(tmp_path / "nwmain.exe")]
+    assert kw["cwd"] == str(tmp_path)
+    assert not kw.get("shell")
+
+
+def test_launch_diamond_non_windows_uses_wine(tmp_path, monkeypatch):
+    from nwnmods import detection
+    (tmp_path / "nwmain.exe").write_bytes(b"x")
+    calls = _fake_popen(monkeypatch)
+    monkeypatch.setattr(detection, "SYS", "Linux")
+    detection.launch(detection.Game(tmp_path, "Diamond", "GOG"))
+    assert calls[0][0] == ["wine", str(tmp_path / "nwmain.exe")]
+
+
+def test_launch_ee_native_linux_binary(tmp_path, monkeypatch):
+    from nwnmods import detection
+    exe = tmp_path / "bin" / "linux-x86" / "nwmain-linux"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"x")
+    calls = _fake_popen(monkeypatch)
+    monkeypatch.setattr(detection, "SYS", "Linux")
+    detection.launch(detection.Game(tmp_path, "EE", "GOG"))
+    assert calls[0][0] == [str(exe)]
+
+
+def test_launch_errors_without_executable_or_root(tmp_path, monkeypatch):
+    from nwnmods import detection
+    calls = _fake_popen(monkeypatch)
+    with pytest.raises(nwnmods.Err):
+        detection.launch(detection.Game(tmp_path, "Diamond", "GOG"))
+    with pytest.raises(nwnmods.Err):
+        detection.launch(detection.Game(None, "EE", "user folder"))
+    assert calls == []
+
+
+def test_launch_preferred_errors_without_installation(monkeypatch):
+    calls = _fake_popen(monkeypatch)
+    with pytest.raises(nwnmods.Err, match="No NWN installation"):
+        nwnmods.launch_preferred({}, games=[])
+    assert calls == []
+
+
+def test_launch_preferred_uses_last_selected_installation(tmp_path, monkeypatch):
+    from nwnmods import detection
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in (a, b):
+        d.mkdir()
+        (d / "nwmain.exe").write_bytes(b"x")
+    calls = _fake_popen(monkeypatch)
+    monkeypatch.setattr(detection, "SYS", "Windows")
+    games = [detection.Game(a, "Diamond", "GOG"), detection.Game(b, "Diamond", "GOG")]
+    assert nwnmods.select_game(games, {"last": str(b)}) is games[1]
+    assert nwnmods.select_game(games, {"last": "missing"}) is games[0]
+    assert nwnmods.select_game([], {}) is None
+    nwnmods.launch_preferred({"last": str(b)}, games=games)
+    assert calls[0][0] == [str(b / "nwmain.exe")]
+
+
+def test_basic_install_installs_into_preferred_installation(tmp_path):
+    from nwnmods import detection, gui
+    root = tmp_path / "game"
+    root.mkdir()
+    user = tmp_path / "user"
+    user.mkdir()
+    zp = make_zip(tmp_path / "m.zip", [("hak/foo.hak", b"content")])
+    bad = tmp_path / "missing.zip"
+    games = [detection.Game(root, "Diamond", "GOG", user)]
+    res = gui.basic_install([zp, bad], {"last": str(root)}, games=games)
+    assert [(Path(p).name, bool(n), bool(e)) for p, n, e in res] == [("m.zip", True, False), ("missing.zip", False, True)]
+    assert (user / "hak" / "foo.hak").read_bytes() == b"content"
+
+
+def test_basic_install_errors_without_installation():
+    from nwnmods import gui
+    with pytest.raises(nwnmods.Err):
+        gui.basic_install(["x.zip"], {}, games=[])

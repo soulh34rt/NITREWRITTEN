@@ -8,8 +8,8 @@ from ._common import (APP, AUTHOR, Err, MAX_ENTRIES, MAX_FILE_BYTES, MAX_NAME_LE
                       STATE_COLORS, STATE_LABELS, STATE_SYMBOLS, STEAM_APPID_EE, SYS, UA, VERSION,
                       about_text, conflict_partners, group_conflicts, mod_state)
 from .cli import cli, main, pick
-from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch, open_path, other_bases,
-                        safe_dirs, steam_libraries, steam_workshop_items)
+from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch, launch_preferred, open_path,
+                        other_bases, safe_dirs, select_game, steam_libraries, steam_workshop_items)
 from .files import (CONTENT_DIRS, DEST, IGNORE_EXT, IGNORE_NAMES, KNOWN, LOWER_DIRS, _inside, _safe_filename,
                     _safe_member_name, _strip_symlinks, download, extract, fetch_bytes, map_path, setup_7zip)
 from .gui import run_gui

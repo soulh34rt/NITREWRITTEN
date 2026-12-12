@@ -215,6 +215,25 @@ def launch(game: Game):
     return subprocess.Popen(cmd, cwd=str(exe.parent))
 
 
+def select_game(games, cfg=None):
+    """Preferred installation: the last one used (cfg['last']), otherwise the first one detected."""
+    if not games:
+        return None
+    cfg = cfg if cfg is not None else load_cfg()
+    last = cfg.get("last")
+    return next((g for g in games if g.root and str(g.root) == last), games[0])
+
+
+def launch_preferred(cfg=None, games=None):
+    """Launch the selected/preferred installation (used by the GUI basic mode)."""
+    cfg = cfg if cfg is not None else load_cfg()
+    games = games if games is not None else detect_all(cfg)
+    game = select_game(games, cfg)
+    if game is None:
+        raise Err("No NWN installation found. Open the advanced mode and use 'Add...' to locate your game folder.")
+    return launch(game)
+
+
 def steam_workshop_items():
     """Return list of dicts {id, path, title} for NWN EE workshop subscriptions."""
     out = []
