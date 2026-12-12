@@ -173,6 +173,7 @@ def run_gui(initial_user=None):
             self.v_lower = tk.BooleanVar(value=self.cfg["lowercase"])
             self.v_convert_bik = tk.BooleanVar(value=self.cfg.get("convert_bik", True))
             self.v_policy = tk.StringVar(value=self.cfg["policy"])
+            self.v_basic = tk.BooleanVar(value=_config.basic_mode_enabled(self.cfg))
             
             self._apply_theme() # Apply theme BEFORE building to set correct styles
             self._build()
@@ -701,8 +702,7 @@ def run_gui(initial_user=None):
             ttk.Checkbutton(p, text="Convert BIK to WBM for EE (requires FFmpeg)",
                             variable=self.v_convert_bik, command=self.save_settings).pack(anchor="w", pady=8)
             ttk.Checkbutton(p, text="Basic mode (restart required)",
-                            variable=tk.BooleanVar(value=load_cfg().get("basic_mode", False)),
-                            command=lambda: save_cfg({**load_cfg(), "basic_mode": not load_cfg().get("basic_mode", False)})).pack(anchor="w", pady=8)
+                            variable=self.v_basic, command=self.save_settings).pack(anchor="w", pady=8)
             ttk.Button(p, text="Convert BIK files now", command=self.convert_bik_ui).pack(anchor="w", pady=4)
             
             ttk.Separator(p, orient="horizontal").pack(fill="x", pady=20)
@@ -777,6 +777,7 @@ def run_gui(initial_user=None):
             self.cfg["lowercase"], self.cfg["policy"] = self.v_lower.get(), self.v_policy.get()
             self.cfg["dark_mode"] = self.v_dark.get()
             self.cfg["convert_bik"] = self.v_convert_bik.get()
+            _config.set_basic_mode(self.cfg, self.v_basic.get())
             if hasattr(self, "v_splash"):
                 self.cfg["splash_enabled"] = bool(self.v_splash.get())
             if self.game is not None:

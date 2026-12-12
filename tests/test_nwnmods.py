@@ -1157,3 +1157,28 @@ def test_basic_install_errors_without_installation():
     from nwnmods import gui
     with pytest.raises(nwnmods.Err):
         gui.basic_install(["x.zip"], {}, games=[])
+
+
+# --------------------------------------------------------------------------- basic mode checkbox state
+
+def test_basic_mode_checkbox_state_follows_config(tmp_path, monkeypatch):
+    from nwnmods import config
+    monkeypatch.setattr(config, "CFG", tmp_path / "config.json")
+    # fresh install: unchecked
+    assert config.basic_mode_enabled(config.load_cfg()) is False
+    # the checkbox state goes through the same cfg dict that save_settings persists
+    cfg = config.load_cfg()
+    config.save_cfg(config.set_basic_mode(cfg, True))
+    assert config.basic_mode_enabled(config.load_cfg()) is True      # reopening the app
+    # back to Advanced / unchecked again
+    config.save_cfg(config.set_basic_mode(config.load_cfg(), False))
+    assert config.basic_mode_enabled(config.load_cfg()) is False
+
+
+def test_set_basic_mode_stores_a_real_bool_and_keeps_other_settings():
+    from nwnmods import config
+    cfg = {"basic_mode": False, "lowercase": False}
+    out = config.set_basic_mode(cfg, 1)
+    assert out is cfg and cfg["basic_mode"] is True and cfg["lowercase"] is False
+    assert config.basic_mode_enabled({"basic_mode": 0}) is False
+    assert config.basic_mode_enabled({}) is False

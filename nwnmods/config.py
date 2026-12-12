@@ -34,3 +34,14 @@ def save_cfg(c: dict):
     tmp = CFG.with_suffix(".tmp")
     tmp.write_text(json.dumps(c, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(CFG)
+
+
+def basic_mode_enabled(cfg: dict) -> bool:
+    """Initial value for the Basic mode checkbox: always what the config says."""
+    return bool(cfg.get("basic_mode", False))
+
+
+def set_basic_mode(cfg: dict, enabled) -> dict:
+    """Store the Basic mode checkbox state in `cfg` (persisted by the caller via save_cfg)."""
+    cfg["basic_mode"] = bool(enabled)
+    return cfg
