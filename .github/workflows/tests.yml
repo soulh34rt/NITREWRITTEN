@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y python3-tk
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -45,5 +45,27 @@ jobs:
         run: |
           pyinstaller --onefile --noconsole --name NITREWRITTEN \
             --add-data "resources:resources" --add-data "resources/tools:tools" nwnmods.py
-      - name: Smoke test
+      - name: Smoke test CLI
         run: dist/NITREWRITTEN --help
+      - name: Smoke test bundled extraction
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          Path("smoke-user").mkdir(exist_ok=True)
+          with zipfile.ZipFile("smoke.zip", "w") as z:
+              z.writestr("hak/smoke.hak", b"smoke")
+          PY
+          dist/NITREWRITTEN --user smoke-user install smoke.zip --name smoke --force
+          test -f smoke-user/hak/smoke.hak
+      - name: Smoke test GUI
+        run: |
+          set +e
+          timeout 10s xvfb-run -a dist/NITREWRITTEN --user smoke-user gui > gui.out 2> gui.err
+          code=$?
+          cat gui.out
+          cat gui.err
+          if [ "$code" -ne 124 ]; then
+            echo "GUI did not stay running"
+            exit 1
+          fi
