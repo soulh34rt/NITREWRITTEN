@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -1023,3 +1024,34 @@ def test_cli_works_without_tkinter(tmp_path):
     assert r2.returncode != 0
     assert "tkinter" in r2.stderr
     assert "Traceback" not in r2.stderr
+
+
+# --------------------------------------------------------------------------- encoding hygiene (mojibake)
+
+# UTF-8 bytes that were decoded as cp1252/Latin-1 show up as a lead char (U+00C2..U+00F4)
+# followed by C1 controls, Latin-1 symbols or the cp1252 "extra" punctuation (e.g. "\u00e2\u0153\u201d").
+_MOJIBAKE_RE = re.compile(
+    "[\u00c2-\u00f4][\u0080-\u00bf\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc"
+    "\u2013\u2014\u2018-\u201e\u2020-\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]")
+
+
+def test_mojibake_regex_detects_known_patterns():
+    for bad in ("\u00e2\u0153\u201d", "\u00e2\u0153\u02dc", "\u00c2\u00b7", "\u00e2\u20ac\u00a2", "\u00e2\u20ac\u00a6"):
+        assert _MOJIBAKE_RE.search(f"x {bad} y")
+    assert not _MOJIBAKE_RE.search("\u2714 \u2718 \u00b7 \u2022 \u2026 \u2014 caf\u00e9")
+
+
+def test_package_sources_have_no_mojibake_and_no_bom():
+    pkg = Path(nwnmods.__file__).resolve().parent
+    files = sorted(pkg.glob("*.py"))
+    assert files
+    problems = []
+    for f in files:
+        raw = f.read_bytes()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            problems.append(f"{f.name}: UTF-8 BOM")
+        text = raw.decode("utf-8")  # must be valid UTF-8
+        for n, line in enumerate(text.splitlines(), 1):
+            if _MOJIBAKE_RE.search(line):
+                problems.append(f"{f.name}:{n}: {line.strip()[:80]!r}")
+    assert not problems, "mojibake/BOM found:\n" + "\n".join(problems)
