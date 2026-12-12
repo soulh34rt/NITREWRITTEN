@@ -1182,3 +1182,88 @@ def test_set_basic_mode_stores_a_real_bool_and_keeps_other_settings():
     assert out is cfg and cfg["basic_mode"] is True and cfg["lowercase"] is False
     assert config.basic_mode_enabled({"basic_mode": 0}) is False
     assert config.basic_mode_enabled({}) is False
+
+
+# --------------------------------------------------------------------------- 7z fallback size validation (fail closed)
+
+_NO_SIZES_LISTING = "Listing archive\nfoo.hak\nbar.2da\n"
+
+
+def _fake_external_7z(monkeypatch, listing, written=None, list_rc=0):
+    """Force the external-tool .7z path: no bundled 7-Zip, no py7zr, a fake '7z' on PATH."""
+    from nwnmods import files as _f
+    runs = []
+    monkeypatch.setattr(_f, "find_7zip", lambda: (None, None))
+    monkeypatch.setitem(sys.modules, "py7zr", None)  # import py7zr -> ImportError
+    monkeypatch.setattr(_f.shutil, "which", lambda name, *a, **k: "/fake/7z" if name == "7z" else None)
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        if cmd[1] == "l":
+            return subprocess.CompletedProcess(cmd, list_rc, stdout=listing, stderr="")
+        out = Path(next(a for a in cmd if a.startswith("-o"))[2:])
+        out.mkdir(parents=True, exist_ok=True)
+        for name, size in (written or {"hak/foo.hak": 3}).items():
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_bytes(b"x" * size)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(_f.subprocess, "run", fake_run)
+    return runs
+
+
+def _seven_zip_file(tmp_path, size):
+    p = tmp_path / "mod.7z"
+    p.write_bytes(b"7z" * (size // 2))
+    out = tmp_path / "out"
+    out.mkdir()
+    return p, out
+
+
+def test_7z_fallback_listing_without_sizes_rejects_oversized_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 50)
+    runs = _fake_external_7z(monkeypatch, _NO_SIZES_LISTING)
+    p, out = _seven_zip_file(tmp_path, 100)
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(p, out)
+    assert not any(c[1] == "x" for c in runs)  # rejected before extracting anything
+
+
+def test_7z_fallback_listing_without_sizes_accepts_normal_archive(tmp_path, monkeypatch):
+    _fake_external_7z(monkeypatch, _NO_SIZES_LISTING)
+    p, out = _seven_zip_file(tmp_path, 10)
+    nwnmods.extract(p, out)
+    assert (out / "hak" / "foo.hak").read_bytes() == b"xxx"
+
+
+def test_7z_fallback_listing_without_sizes_validates_extracted_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_FILE_BYTES", 4)
+    _fake_external_7z(monkeypatch, _NO_SIZES_LISTING, written={"hak/big.hak": 50})
+    p, out = _seven_zip_file(tmp_path, 10)
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(p, out)
+
+
+def test_7z_fallback_failed_listing_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 50)
+    runs = _fake_external_7z(monkeypatch, "", list_rc=2)
+    p, out = _seven_zip_file(tmp_path, 100)
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(p, out)
+    assert not any(c[1] == "x" for c in runs)
+
+
+def test_7z_fallback_listing_with_sizes_still_enforces_member_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_FILE_BYTES", 1000)
+    listing = ("   Date      Time    Attr         Size   Compressed  Name\n"
+               "2024-01-01 12:00:00 ....A         5000         1200  hak/big.hak\n")
+    runs = _fake_external_7z(monkeypatch, listing)
+    p, out = _seven_zip_file(tmp_path, 10)
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(p, out)
+    assert not any(c[1] == "x" for c in runs)
+    # and a listing within the limits extracts normally
+    ok = listing.replace("5000", " 500")
+    _fake_external_7z(monkeypatch, ok)
+    nwnmods.extract(p, out)
+    assert (out / "hak" / "foo.hak").exists()

@@ -94,8 +94,39 @@ def _parse_size(size_str: str) -> int:
         return 0
 
 
-def _validate_7z_list_output(output: str):
-    """Validate archive sizes from 7z 'l' (list) command output."""
+def _check_archive_on_disk(src):
+    """Fail-closed fallback when member sizes are unknown: the archive itself must fit the total limit."""
+    try:
+        src_size = Path(src).stat().st_size
+    except OSError:
+        raise Err("Could not determine the archive size.")
+    _check_total(src_size)
+
+
+def _check_extracted_sizes(out: Path):
+    """Validate what an extractor actually wrote (used when the listing gave no reliable sizes)."""
+    total = 0
+    count = 0
+    for p in Path(out).rglob("*"):
+        if p.is_symlink() or not p.is_file():
+            continue
+        count += 1
+        if count > MAX_ENTRIES:
+            raise Err("Archive has too many entries.")
+        size = p.stat().st_size
+        if size > MAX_FILE_BYTES:
+            raise Err("Archive member too large.")
+        total += size
+        _check_total(total)
+
+
+def _validate_7z_list_output(output: str, src=None) -> bool:
+    """Validate archive sizes from 7z 'l' (list) command output.
+
+    Returns True when member sizes were found and validated. Returns False when the listing carries
+    no sizes (e.g. bsdtar); the archive size on disk is then checked and the caller must validate
+    the extracted files (fail closed).
+    """
     total = 0
     count = 0
     for line in output.splitlines():
@@ -119,8 +150,10 @@ def _validate_7z_list_output(output: str):
                         count += 1
                         break
     if count == 0:
-        # Fallback: check archive file size on disk
-        src_size = Path(output.split("\n")[0]).stat().st_size if output else 0
+        if src is not None:
+            _check_archive_on_disk(src)
+        return False
+    return True
 
 
 def _validate_rar_list_output(output: str, tool: str):
@@ -453,18 +486,24 @@ def extract(src: Path, out: Path):
         for tool in tools:
             if shutil.which(tool) or Path(tool).is_file():
                 # Pre-extraction size validation via "l" (list) command
+                listed = False
                 try:
                     result = subprocess.run(
                         [tool, "l", str(src)],
                         capture_output=True, text=True, timeout=30
                     )
                     if result.returncode == 0:
-                        _validate_7z_list_output(result.stdout)
-                except (subprocess.TimeoutExpired, OSError, Err):
-                    pass  # If listing fails, proceed without size check
+                        listed = _validate_7z_list_output(result.stdout, src)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass  # listing unavailable: fail closed below
+                if not listed:
+                    # No reliable member sizes: bound by the archive size now, verify the output after
+                    _check_archive_on_disk(src)
                 subprocess.run([tool, "x", "-y", f"-o{out}", str(src)], check=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 _strip_symlinks(out)
+                if not listed:
+                    _check_extracted_sizes(out)
                 for p in out.rglob("*"):
                     try:
                         p.relative_to(out)
