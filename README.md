@@ -78,18 +78,21 @@ The migration from the original monolith is complete; see
 
 ## 4. COMMAND LINE INTERFACE
 
-Everything the GUI does is also available from the terminal (`python nwnmods.py <command>` or `python -m nwnmods <command>`):
+Everything the GUI does is also available from the terminal, 39 commands in total (`python nwnmods.py <command>` or `python -m nwnmods <command>`):
 
 | Command | Description |
 |---------|-------------|
 | `gui` | Launch the graphical interface (default) |
 | `detect` | Show detected game installations |
+| `about` | Show version, author and third-party credits |
 | `install <archive>` | Install a mod archive (`--name`, `--force`) |
 | `enable` / `disable` / `remove` | Manage installed mods (`--force` bypasses dependency checks) |
 | `list` / `conflicts` / `search` | Inspect the library |
 | `backup` / `restore` | Backup and restore saves, characters and vaults |
 | `launch` | Start the game (records playtime) |
 | `adopt` / `snapshot` / `restore-original` / `changed` / `unmanaged` | Manage pre-existing installs and the original snapshot |
+| `cleanup` | Preview unmanaged files; `--yes` moves them to `.nwnmods/trash/` (saves, localvault, servervault and dmvault are never touched) |
+| `profile-save <name>` / `profile-apply <name>` | Save the currently active mod set as a profile, or apply a saved one |
 | `note` / `rate` / `meta` | Edit mod metadata |
 | `group` | Create and manage mod groups |
 | `saves` | List, switch, archive or restore save sets per mod |

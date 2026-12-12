@@ -928,6 +928,8 @@ class Library:
         self.save()
 
     def apply_profile(self, pname, on_conflict=None):
+        if pname not in self.d["profiles"]:
+            raise Err(f"Profile '{pname}' not found.")
         want = set(self.d["profiles"].get(pname, []))
         for n in list(self.mods):
             if n not in want:

@@ -1241,6 +1241,104 @@ def test_cli_install_with_force_reports_no_skipped(tmp_path, user_dir, capsys):
     assert "skipped" not in capsys.readouterr().out
 
 
+# --------------------------------------------------------------------------- CLI parity: cleanup + profiles
+
+def _cli(user_dir, capsys, *args):
+    capsys.readouterr()
+    nwnmods.cli(["--user", str(user_dir), *args])
+    return capsys.readouterr().out
+
+
+def _protected_and_stray_files(user_dir):
+    protected = []
+    for rel in ("saves/s.sav", "localvault/c.bic", "servervault/x.bic", "dmvault/d.bic"):
+        p = user_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"keep")
+        protected.append(p)
+    stray = [user_dir / "override" / "stray.2da", user_dir / "hak" / "stray.hak"]
+    for p in stray:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    return protected, stray
+
+
+def test_cli_cleanup_previews_by_default_and_touches_nothing(tmp_path, user_dir, capsys):
+    zp = make_zip(tmp_path / "m.zip", [("hak/managed.hak", b"m")])
+    nwnmods.cli(["--user", str(user_dir), "install", str(zp)])
+    protected, stray = _protected_and_stray_files(user_dir)
+    out = _cli(user_dir, capsys, "cleanup")
+    assert "override/stray.2da" in out and "hak/stray.hak" in out
+    assert "hak/managed.hak" not in out
+    assert "--yes" in out
+    for p in protected + stray:
+        assert p.exists()
+    assert not (user_dir / ".nwnmods" / "trash").exists()
+
+
+def test_cli_cleanup_yes_moves_to_trash_and_never_touches_protected(tmp_path, user_dir, capsys):
+    zp = make_zip(tmp_path / "m.zip", [("hak/managed.hak", b"m")])
+    nwnmods.cli(["--user", str(user_dir), "install", str(zp)])
+    protected, stray = _protected_and_stray_files(user_dir)
+    out = _cli(user_dir, capsys, "cleanup", "--yes")
+    assert "[OK] moved 2 unmanaged file(s)" in out
+    for p in protected:
+        assert p.read_bytes() == b"keep"
+    assert (user_dir / "hak" / "managed.hak").exists()  # managed content stays
+    for p in stray:
+        assert not p.exists()
+    trash = list((user_dir / ".nwnmods" / "trash").iterdir())
+    assert len(trash) == 1
+    assert (trash[0] / "hak" / "stray.hak").exists() and (trash[0] / "override" / "stray.2da").exists()
+
+
+def test_cli_cleanup_with_nothing_to_clean(tmp_path, user_dir, capsys):
+    (user_dir / "saves").mkdir()
+    (user_dir / "saves" / "s.sav").write_bytes(b"keep")
+    assert "No unmanaged files" in _cli(user_dir, capsys, "cleanup")
+    assert "No unmanaged files" in _cli(user_dir, capsys, "cleanup", "--yes")
+    assert (user_dir / "saves" / "s.sav").exists()
+
+
+def test_cli_profile_save_and_apply_roundtrip(tmp_path, user_dir, capsys):
+    za = make_zip(tmp_path / "a.zip", [("hak/a.hak", b"a")])
+    zb = make_zip(tmp_path / "b.zip", [("hak/b.hak", b"b")])
+    nwnmods.cli(["--user", str(user_dir), "install", str(za)])
+    nwnmods.cli(["--user", str(user_dir), "install", str(zb)])
+    assert "[OK] profile saved: both (2 mods)" in _cli(user_dir, capsys, "profile-save", "both")
+    nwnmods.cli(["--user", str(user_dir), "disable", "a"])
+    assert "[OK] profile saved: only_b (1 mods)" in _cli(user_dir, capsys, "profile-save", "only_b")
+    # apply "both": a comes back
+    assert "[OK] profile applied: both" in _cli(user_dir, capsys, "profile-apply", "both")
+    assert nwnmods.Library(user_dir).mods["a"]["enabled"] is True
+    assert (user_dir / "hak" / "a.hak").exists()
+    # apply "only_b": a is disabled again
+    _cli(user_dir, capsys, "profile-apply", "only_b")
+    lib2 = nwnmods.Library(user_dir)
+    assert lib2.mods["a"]["enabled"] is False and lib2.mods["b"]["enabled"] is True
+    assert not (user_dir / "hak" / "a.hak").exists()
+
+
+def test_cli_profile_apply_unknown_profile_changes_nothing(tmp_path, user_dir, capsys):
+    za = make_zip(tmp_path / "a.zip", [("hak/a.hak", b"a")])
+    nwnmods.cli(["--user", str(user_dir), "install", str(za)])
+    with pytest.raises(nwnmods.Err, match="not found"):
+        nwnmods.cli(["--user", str(user_dir), "profile-apply", "typo"])
+    assert nwnmods.Library(user_dir).mods["a"]["enabled"] is True
+
+
+def test_cli_commands_are_all_documented_in_readme(capsys):
+    with pytest.raises(SystemExit):
+        nwnmods.cli(["--help"])
+    help_text = capsys.readouterr().out
+    cmds = re.search(r"\{([a-z\-,]+)\}", help_text).group(1).split(",")
+    assert {"cleanup", "profile-save", "profile-apply"} <= set(cmds)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    missing = [c for c in cmds if f"`{c}" not in readme]
+    assert not missing, f"commands missing from README: {missing}"
+    assert f"{len(cmds)} commands" in readme
+
+
 # --------------------------------------------------------------------------- 7z fallback size validation (fail closed)
 
 _NO_SIZES_LISTING = "Listing archive\nfoo.hak\nbar.2da\n"

@@ -46,6 +46,10 @@ def cli(argv):
     sp.add_parser("restore-original")
     sp.add_parser("changed")
     sp.add_parser("unmanaged")
+    cu = sp.add_parser("cleanup")
+    cu.add_argument("--yes", action="store_true", help="move the unmanaged files to .nwnmods/trash/ (default: preview only)")
+    ps = sp.add_parser("profile-save"); ps.add_argument("name")
+    pa = sp.add_parser("profile-apply"); pa.add_argument("name")
     sp.add_parser("playtime")
     sp.add_parser("portraits")
     sp.add_parser("chars")
@@ -163,6 +167,24 @@ def cli(argv):
     elif a.cmd == "unmanaged":
         for f in lib.unmanaged_files():
             print(f)
+    elif a.cmd == "cleanup":
+        preview = lib.cleanup_preview()
+        if not preview:
+            print("No unmanaged files to clean up.")
+        elif not a.yes:
+            for rel, size in preview:
+                print(f"{rel}  {size} B")
+            print(f"{len(preview)} unmanaged file(s) would be moved to .nwnmods/trash/ "
+                  f"(saves/localvault/servervault/dmvault are never touched). Run again with --yes to move them.")
+        else:
+            res = lib.cleanup()
+            print(f"[OK] moved {res['count']} unmanaged file(s) to {res['trash']}")
+    elif a.cmd == "profile-save":
+        lib.save_profile(a.name)
+        print(f"[OK] profile saved: {a.name} ({len(lib.d['profiles'][a.name])} mods)")
+    elif a.cmd == "profile-apply":
+        lib.apply_profile(a.name, lambda c: "overwrite")
+        print(f"[OK] profile applied: {a.name}")
     elif a.cmd == "note":
         lib.set_notes(a.name, " ".join(a.text))
         print(f"[OK] notes saved for {a.name}")
