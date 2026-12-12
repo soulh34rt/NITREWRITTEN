@@ -31,9 +31,9 @@ from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, 
 from .files import (CONTENT_DIRS, DEST, IGNORE_EXT, IGNORE_NAMES, KNOWN, LOWER_DIRS,
                     download, extract, fetch_bytes, map_path, setup_7zip)
 from .library import Library
-from .vault import (FIELD_LABELS, VAULT, VAULT_CACHE_DEFAULT_MB, http_get, parse_catalog,
-                    parse_project, vault_cache_clear, vault_cache_dir, vault_cache_get,
-                    vault_cache_put, vault_cache_size)
+from .vault import (FIELD_LABELS, VAULT, VAULT_CACHE_DEFAULT_MB, VAULT_GAMES, http_get,
+                    parse_catalog, parse_project, vault_cache_clear, vault_cache_dir,
+                    vault_cache_get, vault_cache_put, vault_cache_size, vault_catalog)
 
 
 def load_cfg():
@@ -667,7 +667,7 @@ def run_gui(initial_user=None):
             
             ttk.Button(p, text="Change Game Data Folder...",
                        command=self.change_user).pack(anchor="w", pady=5)
-            ttk.Label(p, text=f"Config location: {CFG}", style="Secondary.TLabel").pack(anchor="w", pady=5)
+            ttk.Label(p, text=f"Config location: {_config.CFG}", style="Secondary.TLabel").pack(anchor="w", pady=5)
             try:
                 from .files import find_7zip, sevenzip_version
             except Exception:
@@ -723,10 +723,10 @@ def run_gui(initial_user=None):
                 self.update_idletasks()
                 return fn(*a)
             except Err as e:
-                self.log(f"âœ˜ {e}")
+                self.log(f"\u2718 {e}")
                 messagebox.showerror("NWN Mod Manager", str(e))
             except Exception as e:  # noqa: BLE001
-                self.log(f"âœ˜ Unexpected error: {e!r}")
+                self.log(f"\u2718 Unexpected error: {e!r}")
                 messagebox.showerror("Unexpected error", repr(e))
             finally:
                 self.configure(cursor="")
@@ -817,8 +817,8 @@ def run_gui(initial_user=None):
             pol = self.v_policy.get()
             if pol in ("overwrite", "skip"):
                 return pol
-            lines = "\n".join(f"â€¢ {r}  â†  {o}" for r, o in conf[:12])
-            more = f"\nâ€¦ and {len(conf) - 12} more" if len(conf) > 12 else ""
+            lines = "\n".join(f"\u2022 {r}  \u2190  {o}" for r, o in conf[:12])
+            more = f"\n\u2026 and {len(conf) - 12} more" if len(conf) > 12 else ""
             r = messagebox.askyesnocancel(
                 "File Conflicts",
                 f"{len(conf)} file(s) already exist:\n\n{lines}{more}\n\nYes = Overwrite (with backup)\n"
@@ -986,7 +986,7 @@ def run_gui(initial_user=None):
             for p in paths:
                 n = self.guard(self.lib.install, p, None, self.v_lower.get(), self.ask_conflict)
                 if n:
-                    self.log(f"âœ” Installed: {n}")
+                    self.log(f"\u2714 Installed: {n}")
             self.refresh_all()
 
         def install_files(self):
@@ -1018,8 +1018,8 @@ def run_gui(initial_user=None):
                     f = download(url, tmp)
                     self.after(0, lambda: (self.do_install([f]), shutil.rmtree(tmp, ignore_errors=True)))
                 except Exception as e:  # noqa: BLE001
-                    self.after(0, lambda: (self.log(f"âœ˜ Download failed: {e}"),
-                                           messagebox.showerror("Download Failed", str(e))))
+                    self.after(0, lambda err=e: (self.log(f"\u2718 Download failed: {err}"),
+                                                 messagebox.showerror("Download Failed", str(err))))
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -1211,7 +1211,7 @@ def run_gui(initial_user=None):
         def _net_err(self, e):
             self.vault_busy = False
             self.v_lbl.configure(text="Network error")
-            self.log(f"âœ˜ {e}")
+            self.log(f"\u2718 {e}")
 
         def _tab_changed(self, _e=None):
             if self.nb.select() == str(self.tab_vault) and not self.vault_items and not self.vault_busy:
@@ -1317,7 +1317,7 @@ def run_gui(initial_user=None):
             self.vault_sel = it
             self.lb_vfiles.delete(0, "end")
             self.v_img.configure(image="", text="")
-            self._vtext(f'{it["title"]}\n{it["author"]} Â· {it["cat"]} Â· {it["posted"]}\n\n{it["desc"]}\n\nLoading details...')
+            self._vtext(f'{it["title"]}\n{it["author"]} \u00b7 {it["cat"]} \u00b7 {it["posted"]}\n\n{it["desc"]}\n\nLoading details...')
             if it["url"] in self.vault_info:
                 return self._vault_details(it, self.vault_info[it["url"]])
             
@@ -1381,12 +1381,12 @@ def run_gui(initial_user=None):
                 n = self.guard(self.lib.install, path, name, self.v_lower.get(), self.ask_conflict, it["url"])
                 shutil.rmtree(tmp, ignore_errors=True)
                 if n:
-                    self.log(f"âœ” Installed from Vault: {n}")
+                    self.log(f"\u2714 Installed from Vault: {n}")
                     self.refresh_all()
             
             def fail(e):
                 shutil.rmtree(tmp, ignore_errors=True)
-                self.log(f"âœ˜ Download failed: {e}")
+                self.log(f"\u2718 Download failed: {e}")
                 messagebox.showerror("Download Failed", str(e))
             
             self.bg(lambda: download(f["url"], tmp, it["url"], f["name"]), lambda p: done(p), lambda e: fail(e))
@@ -1421,14 +1421,14 @@ def run_gui(initial_user=None):
             if self._need_lib():
                 p = self.guard(self.lib.backup)
                 if p:
-                    self.log(f"âœ” Backup created: {p.name}")
+                    self.log(f"\u2714 Backup created: {p.name}")
                     self.refresh_backups()
         
         def bak_restore(self):
             s = self.lb_bak.curselection()
             if s and messagebox.askyesno("Restore", "This will overwrite existing saves with the same name. Continue?"):
                 self.guard(self.lib.restore, self.lib.base / "backups" / self.lb_bak.get(s[0]))
-                self.log("âœ” Backup restored")
+                self.log("\u2714 Backup restored")
 
     cfg = load_cfg()
     if cfg.get("basic_mode"):
