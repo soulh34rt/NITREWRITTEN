@@ -5,6 +5,7 @@ from pathlib import Path
 from ._common import Err, VERSION, about_text, skipped_report
 from .config import load_cfg, save_cfg
 from .detection import Game, detect_all, launch, steam_workshop_items
+from .erf import inspect_module, module_requirements
 from .gui import run_gui
 from .library import Library
 
@@ -32,6 +33,8 @@ def cli(argv):
     i.add_argument("--name")
     i.add_argument("--force", action="store_true", help="overwrite (with backup)")
     i.add_argument("--keep-case", action="store_true")
+    ins = sp.add_parser("inspect", help="inspect a module's name and hak/TLK requirements")
+    ins.add_argument("file", metavar="module.mod")
     for c in ("enable", "disable", "remove"):
         p = sp.add_parser(c)
         p.add_argument("name")
@@ -118,6 +121,18 @@ def cli(argv):
             print(f"[{n}] {g.label}\n     data: {g.user}")
         return
     g = pick(a)
+    if a.cmd == "inspect":
+        info = inspect_module(a.file)
+        requirements = module_requirements(info, g.user, load_cfg().get("folder_aliases"))
+        print(f"Module: {info['name']}")
+        if requirements:
+            print("Module requirements:")
+            for requirement in requirements:
+                status = "INSTALLED" if requirement["installed"] else "MISSING"
+                print(f"{requirement['kind']} {requirement['name']}: {status}")
+        else:
+            print("No haks or custom TLK required.")
+        return
     lib = Library(g.user)
     cfg = load_cfg()
     if a.cmd == "install":

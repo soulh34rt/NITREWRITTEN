@@ -136,9 +136,11 @@ class ErfArchive:
         total_size = 0
         for index in range(self.entry_count):
             try:
-                raw_name, _, restype, _ = struct.unpack_from("<16sIHH", key_data, index * ERF_KEY_SIZE)
+                raw_name, resource_id, restype, _ = struct.unpack_from("<16sIHH", key_data, index * ERF_KEY_SIZE)
             except struct.error as e:
                 raise Err("Truncated ERF key table.") from e
+            if resource_id != index:
+                raise Err("ERF key resource ID does not match its table index.")
             nul = raw_name.find(b"\x00")
             if nul >= 0:
                 if any(raw_name[nul:]):
@@ -203,6 +205,7 @@ MAX_GFF_STRING_BYTES = 1024 * 1024
 MAX_GFF_DEPTH = 64
 MAX_GFF_NODES = 100_000
 IFO_RESOURCE_TYPE = 2014
+MAX_REQUIREMENT_DIR_ENTRIES = 100_000
 
 
 @dataclass(frozen=True)
@@ -284,6 +287,8 @@ class _GffReader:
 
         self.structs = [struct.unpack_from("<III", struct_data, i * GFF_RECORD_SIZE)
                         for i in range(struct_count)]
+        if self.structs[0][0] != 0xFFFFFFFF:
+            raise Err("GFF root structure has an invalid type marker.")
         raw_fields = [struct.unpack_from("<III", field_data, i * GFF_RECORD_SIZE)
                       for i in range(field_count)]
         labels = []
@@ -357,6 +362,13 @@ class _GffReader:
         raw = self._data_slice(offset + 4, length, label)
         return raw.decode("cp1252", errors="replace").rstrip("\x00")
 
+    def _resref(self, offset):
+        length = self._data_slice(offset, 1, "ResRef")[0]
+        if length > 16:
+            raise Err("GFF ResRef exceeds the 16-character limit.")
+        raw = self._data_slice(offset + 1, length, "ResRef")
+        return raw.decode("cp1252", errors="replace")
+
     def _decode_locstring(self, offset):
         total_size = struct.unpack("<I", self._data_slice(offset, 4, "localized string"))[0]
         if total_size < 8 or total_size > MAX_GFF_STRING_BYTES:
@@ -404,7 +416,7 @@ class _GffReader:
         elif kind == 10:
             self.string_values[field.index] = self._prefixed_string(value, "CExoString")
         elif kind == 11:
-            self.string_values[field.index] = self._prefixed_string(value, "ResRef", 16)
+            self.string_values[field.index] = self._resref(value)
         elif kind == 12:
             self.locstring_values[field.index] = self._decode_locstring(value)
         elif kind == 13:
@@ -528,3 +540,75 @@ def inspect_module(path):
     else:
         custom_tlk = None
     return {"name": name.strip(), "haks": haks, "custom_tlk": custom_tlk}
+
+
+def _directory_matches(directory, wanted):
+    found = set()
+    try:
+        with os.scandir(directory) as entries:
+            for index, entry in enumerate(entries):
+                if index >= MAX_REQUIREMENT_DIR_ENTRIES:
+                    raise Err(f"Too many entries to search in '{directory}'.")
+                name = entry.name.casefold()
+                if name in wanted and entry.is_file():
+                    found.add(name)
+                    if found == wanted:
+                        break
+    except FileNotFoundError:
+        return found
+    except OSError as e:
+        raise Err(f"Could not search '{directory}' for installed content: {e}") from e
+    return found
+
+
+def module_requirements(info, user_dir, aliases=None):
+    """Return installed status for module hak/TLK requirements in the selected install."""
+    if not isinstance(info, dict):
+        raise Err("Invalid module inspection data.")
+    if aliases is not None and not isinstance(aliases, dict):
+        raise Err("Invalid folder alias configuration.")
+    aliases = aliases or {}
+    try:
+        user_dir = Path(user_dir)
+    except (TypeError, ValueError) as e:
+        raise Err("Invalid installation data folder.") from e
+
+    requested = []
+    folders = {}
+    haks = info.get("haks", [])
+    if not isinstance(haks, (list, tuple)):
+        raise Err("Invalid hak list in module inspection data.")
+    for hak in haks:
+        name = _module_resref(hak, "hak")
+        filename = f"{name}.hak"
+        requested.append(("HAK", name, "hak", filename))
+        folders.setdefault("hak", []).append(filename.casefold())
+    custom_tlk = info.get("custom_tlk")
+    if custom_tlk:
+        name = _module_resref(custom_tlk, "custom TLK")
+        filename = f"{name}.tlk"
+        requested.append(("TLK", name, "tlk", filename))
+        folders.setdefault("tlk", []).append(filename.casefold())
+
+    found_by_folder = {}
+    for folder, filenames in folders.items():
+        directories = [user_dir / folder]
+        alias = aliases.get(folder)
+        if alias:
+            try:
+                alias_dir = Path(alias)
+            except (TypeError, ValueError) as e:
+                raise Err(f"Invalid {folder} folder alias.") from e
+            if str(alias_dir).casefold() not in {str(path).casefold() for path in directories}:
+                directories.append(alias_dir)
+        wanted = set(filenames)
+        found = set()
+        for directory in directories:
+            remaining = wanted - found
+            if not remaining:
+                break
+            found.update(_directory_matches(directory, remaining))
+        found_by_folder[folder] = found
+
+    return [{"kind": kind, "name": name, "installed": filename.casefold() in found_by_folder[folder]}
+            for kind, name, folder, filename in requested]

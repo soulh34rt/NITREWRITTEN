@@ -22,6 +22,7 @@ from ._common import (AUTHOR, Err, REPO_URL, STATE_COLORS, STATE_LABELS, STATE_S
                       SYS, VERSION, conflict_partners, mod_state, skipped_report)
 from .detection import (Game, classify, detect_all, launch, launch_preferred,
                         open_path, select_game)
+from .erf import inspect_module, module_requirements
 from .files import CONTENT_DIRS, download, fetch_bytes, setup_7zip
 from .library import Library
 from .vault import VAULT_GAMES, _author_is_valid, http_get, parse_project, vault_catalog
@@ -625,6 +626,7 @@ def run_gui(initial_user=None):
             e.pack(side="left", fill="x", expand=True, padx=8)
             self.q_cont.trace_add("write", lambda *a: self.refresh_content())
             
+            ttk.Button(f, text="Inspect Module...", command=self.inspect_module_ui).pack(side="left", padx=2)
             ttk.Button(f, text="Clean Up", command=self.do_cleanup).pack(side="left", padx=2)
             
             self.lbl_cont = ttk.Label(f, style="Secondary.TLabel")
@@ -1051,6 +1053,30 @@ def run_gui(initial_user=None):
             ps = filedialog.askopenfilenames(title="Select Mod Files", filetypes=MOD_FILETYPES)
             if ps:
                 self.do_install(ps)
+
+        def inspect_module_ui(self):
+            if not self._need_lib():
+                return
+            path = filedialog.askopenfilename(
+                title="Inspect NWN module",
+                filetypes=[("NWN Modules", "*.mod"), ("All files", "*.*")])
+            if not path:
+                return
+            info = self.guard(inspect_module, path)
+            if info is None:
+                return
+            requirements = self.guard(module_requirements, info, self.lib.user, self.lib._aliases())
+            if requirements is None:
+                return
+            lines = [f"Module: {info['name']}", "", "Module requirements"]
+            if requirements:
+                for requirement in requirements:
+                    status = "INSTALLED" if requirement["installed"] else "MISSING"
+                    lines.append(f"{requirement['kind']} {requirement['name']}: {status}")
+            else:
+                lines.append("No haks or custom TLK required.")
+            self._text_window("Module Inspector", "\n".join(lines))
+            self.log(f"Inspected module: {info['name']}")
 
         def install_dir(self):
             if self._need_lib():

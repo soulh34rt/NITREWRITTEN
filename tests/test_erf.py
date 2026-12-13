@@ -1,9 +1,11 @@
 import struct
+from pathlib import Path
 
 import pytest
 
-from nwnmods import Err
-from nwnmods.erf import ErfArchive, inspect_module
+import nwnmods
+from nwnmods import Err, config as config_module
+from nwnmods.erf import ErfArchive, inspect_module, module_requirements
 
 
 def build_erf(entries=(), file_type=b"MOD ", version=b"V1.0"):
@@ -28,7 +30,7 @@ def write_erf(tmp_path, data):
     return path
 
 
-def build_module_gff(name="Test Module", haks=(), tlk=None, legacy_hak=None, version=b"V3.2"):
+def build_module_gff(name="Test Module", haks=(), tlk=None, legacy_hak=None, version=b"V3.2", resref=None):
     field_data = bytearray()
     list_indices = bytearray()
     root_fields = []
@@ -38,7 +40,10 @@ def build_module_gff(name="Test Module", haks=(), tlk=None, legacy_hak=None, ver
     def add_string(label, value, field_type=10):
         encoded = value.encode("cp1252")
         offset = len(field_data)
-        field_data.extend(struct.pack("<I", len(encoded)))
+        if field_type == 11:
+            field_data.extend(bytes((len(encoded),)))
+        else:
+            field_data.extend(struct.pack("<I", len(encoded)))
         field_data.extend(encoded)
         return label, field_type, offset
 
@@ -61,6 +66,8 @@ def build_module_gff(name="Test Module", haks=(), tlk=None, legacy_hak=None, ver
         root_fields.append(add_string("Mod_CustomTlk", tlk))
     if legacy_hak:
         root_fields.append(add_string("Mod_Hak", legacy_hak))
+    if resref is not None:
+        root_fields.append(add_string("Test_ResRef", resref, 11))
 
     fields = root_fields + child_fields
     for index in range(len(child_fields)):
@@ -71,12 +78,12 @@ def build_module_gff(name="Test Module", haks=(), tlk=None, legacy_hak=None, ver
                              for label, field_type, value in fields)
     field_indices = bytearray()
     if len(root_fields) == 1:
-        structs[0] = (0, 0, 1)
+        structs[0] = (0xFFFFFFFF, 0, 1)
     elif root_fields:
-        structs[0] = (0, 0, len(root_fields))
+        structs[0] = (0xFFFFFFFF, 0, len(root_fields))
         field_indices.extend(struct.pack(f"<{len(root_fields)}I", *range(len(root_fields))))
     else:
-        structs[0] = (0, 0, 0)
+        structs[0] = (0xFFFFFFFF, 0, 0)
     struct_records = b"".join(struct.pack("<III", *item) for item in structs)
     label_records = b"".join(label.encode("ascii").ljust(16, b"\x00") for label in labels)
 
@@ -100,7 +107,8 @@ def build_module_erf(tmp_path, gff=None):
 
 
 def build_nested_gff(depth):
-    structs = b"".join(struct.pack("<III", 0, index, 1) for index in range(depth))
+    structs = struct.pack("<III", 0xFFFFFFFF, 0, 1)
+    structs += b"".join(struct.pack("<III", 0, index, 1) for index in range(1, depth))
     structs += struct.pack("<III", 0, 0, 0)
     fields = b"".join(struct.pack("<III", 15, 0, index * 8) for index in range(depth))
     labels = b"Next".ljust(16, b"\x00")
@@ -173,6 +181,14 @@ def test_erf_rejects_resource_range_outside_file(tmp_path):
         ErfArchive(write_erf(tmp_path, data))
 
 
+def test_erf_rejects_key_resource_id_mismatch(tmp_path):
+    data = bytearray(build_erf([("module", 2014, b"ifo")]))
+    struct.pack_into("<I", data, 160 + 16, 1)
+
+    with pytest.raises(Err, match="resource ID"):
+        ErfArchive(write_erf(tmp_path, data))
+
+
 def test_erf_rejects_giant_entry_count_before_reading_tables(tmp_path):
     data = bytearray(build_erf())
     struct.pack_into("<I", data, 16, 0xFFFFFFFF)
@@ -237,6 +253,15 @@ def test_inspect_module_rejects_wrong_gff_version(tmp_path):
         inspect_module(module)
 
 
+def test_inspect_module_rejects_invalid_gff_root_marker(tmp_path):
+    gff = bytearray(build_module_gff())
+    struct.pack_into("<I", gff, 56, 0)
+    module = build_module_erf(tmp_path, gff)
+
+    with pytest.raises(Err, match="root structure"):
+        inspect_module(module)
+
+
 def test_inspect_module_rejects_gff_offset_outside_file(tmp_path):
     gff = bytearray(build_module_gff())
     struct.pack_into("<I", gff, 8, len(gff) + 1)
@@ -263,6 +288,24 @@ def test_inspect_module_rejects_corrupt_gff_string_offset(tmp_path):
     module = build_module_erf(tmp_path, gff)
 
     with pytest.raises(Err, match="GFF|field|offset|range"):
+        inspect_module(module)
+
+
+def test_inspect_module_accepts_cresref_with_one_byte_length(tmp_path):
+    module = build_module_erf(tmp_path, build_module_gff(resref="scriptname"))
+
+    assert inspect_module(module)["name"] == "Test Module"
+
+
+def test_inspect_module_rejects_cresref_longer_than_16_bytes(tmp_path):
+    gff = bytearray(build_module_gff(resref="scriptname"))
+    field_offset = struct.unpack_from("<I", gff, 16)[0]
+    data_offset = struct.unpack_from("<I", gff, 32)[0]
+    resref_offset = struct.unpack_from("<I", gff, field_offset + 2 * 12 + 8)[0]
+    gff[data_offset + resref_offset] = 17
+    module = build_module_erf(tmp_path, gff)
+
+    with pytest.raises(Err, match="ResRef.*16-character"):
         inspect_module(module)
 
 
@@ -294,3 +337,66 @@ def test_inspect_module_rejects_gff_reference_cycle(tmp_path):
 
     with pytest.raises(Err, match="cyclic"):
         inspect_module(module)
+
+
+def test_module_requirements_checks_installation_and_alias_directories(tmp_path):
+    user_dir = tmp_path / "user"
+    (user_dir / "hak").mkdir(parents=True)
+    (user_dir / "hak" / "Base.HAK").write_bytes(b"")
+    alias_dir = tmp_path / "custom-tlk"
+    alias_dir.mkdir()
+    (alias_dir / "Custom.TLK").write_bytes(b"")
+
+    result = module_requirements(
+        {"haks": ["base", "missing"], "custom_tlk": "custom"},
+        user_dir,
+        {"tlk": str(alias_dir)},
+    )
+
+    assert result == [
+        {"kind": "HAK", "name": "base", "installed": True},
+        {"kind": "HAK", "name": "missing", "installed": False},
+        {"kind": "TLK", "name": "custom", "installed": True},
+    ]
+
+
+def test_module_requirements_rejects_invalid_alias_configuration(tmp_path):
+    with pytest.raises(Err, match="alias"):
+        module_requirements({"haks": ["base"]}, tmp_path, ["not", "a", "mapping"])
+
+
+def test_module_requirements_bounds_directory_scan(tmp_path, monkeypatch):
+    from nwnmods import erf as erf_module
+
+    hak_dir = tmp_path / "hak"
+    hak_dir.mkdir()
+    (hak_dir / "unrelated-a.hak").write_bytes(b"")
+    (hak_dir / "unrelated-b.hak").write_bytes(b"")
+    monkeypatch.setattr(erf_module, "MAX_REQUIREMENT_DIR_ENTRIES", 1)
+
+    with pytest.raises(Err, match="Too many entries"):
+        module_requirements({"haks": ["missing"]}, tmp_path)
+
+
+def test_cli_inspect_reports_module_requirements(tmp_path, monkeypatch, capsys):
+    user_dir = tmp_path / "user"
+    (user_dir / "hak").mkdir(parents=True)
+    (user_dir / "hak" / "base.hak").write_bytes(b"")
+    module = build_module_erf(tmp_path, build_module_gff("CLI Module", ["base", "missing"], "custom"))
+    monkeypatch.setattr(config_module, "CFG", tmp_path / "config.json")
+
+    nwnmods.cli(["--user", str(user_dir), "inspect", str(module)])
+
+    output = capsys.readouterr().out
+    assert "Module: CLI Module" in output
+    assert "HAK base: INSTALLED" in output
+    assert "HAK missing: MISSING" in output
+    assert "TLK custom: MISSING" in output
+
+
+def test_gui_exposes_module_inspector_button_and_report(tmp_path):
+    source = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+
+    assert 'text="Inspect Module...", command=self.inspect_module_ui' in source
+    assert "def inspect_module_ui(self):" in source
+    assert "Module requirements" in source
