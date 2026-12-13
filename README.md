@@ -101,7 +101,7 @@ The migration from the original monolith is complete; see
 
 ## 4. COMMAND LINE INTERFACE
 
-Everything the GUI does is also available from the terminal, 42 commands in total (`python nwnmods.py <command>` or `python -m nwnmods <command>`):
+Everything the GUI does is also available from the terminal, 44 commands in total (`python nwnmods.py <command>` or `python -m nwnmods <command>`):
 
 | Command | Description |
 |---------|-------------|
@@ -112,6 +112,8 @@ Everything the GUI does is also available from the terminal, 42 commands in tota
 | `inspect <module.mod>` | Inspect module name and required haks/TLK, with installation status |
 | `hak-conflicts <module|hak...>` | List duplicate `(resref, type)` resources and the winning hak |
 | `deps <mod>` | Preview a mod's declared, module, and Vault-description dependencies |
+| `updates` | List installed Vault projects with newer update dates |
+| `update <mod>` | Preview an update; add `--yes` to reinstall with a backup in trash |
 | `enable` / `disable` / `remove` | Manage installed mods (`--force` bypasses dependency checks) |
 | `list` / `conflicts` / `search` | Inspect the library |
 | `backup` / `restore` | Backup and restore saves, characters and vaults |

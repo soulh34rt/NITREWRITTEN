@@ -187,6 +187,39 @@ def test_vault_http_get_serializes_requests_with_minimum_pause(monkeypatch):
     assert sleeps == [pytest.approx(0.3)]
 
 
+def test_vault_download_retains_partial_file_on_size_limit(tmp_path, monkeypatch):
+    class Response:
+        headers = {"Content-Type": "application/zip"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def geturl(self):
+            return file_url("package")
+
+        def read(self, _size):
+            return b"too large"
+
+    class Opener:
+        def open(self, _request, timeout):
+            assert timeout == 90
+            return Response()
+
+    monkeypatch.setattr(vault_module.urllib.request, "build_opener", lambda *_handlers: Opener())
+    monkeypatch.setattr(vault_module.time, "sleep", lambda _seconds: None)
+    destination = tmp_path / ".nwnmods" / "trash" / "download"
+
+    with pytest.raises(Err, match="partial data remains"):
+        vault_module.vault_download(file_url("package"), destination, max_bytes=2)
+
+    partials = list(destination.glob("*.part"))
+    assert len(partials) == 1
+    assert partials[0].exists()
+
+
 def test_vault_project_info_is_cached_and_does_not_repeat_http_get(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "CFG", tmp_path / "config.json")
     calls = []
@@ -320,7 +353,7 @@ def test_execute_plan_rolls_back_prior_installs_to_trash_on_later_failure(tmp_pa
             raise Err("simulated download failure")
         return install_package(Path(dest_dir) / (fallback or "dep.zip"), "dep-b")
 
-    monkeypatch.setattr(deps_module, "download", fake_download)
+    monkeypatch.setattr(deps_module, "vault_download", fake_download)
 
     with pytest.raises(Err, match="simulated download failure"):
         deps_module.execute_plan(lib, plan)
@@ -344,7 +377,7 @@ def test_execute_plan_registers_requires_and_vault_provenance(tmp_path, monkeypa
     def fake_download(url, dest_dir, referer=None, fallback=None):
         return install_package(Path(dest_dir) / fallback, Path(fallback).stem)
 
-    monkeypatch.setattr(deps_module, "download", fake_download)
+    monkeypatch.setattr(deps_module, "vault_download", fake_download)
 
     deps_module.execute_plan(lib, plan)
 
@@ -421,6 +454,14 @@ def test_library_remove_uses_unique_trash_path_and_preserves_existing_trash(tmp_
 def test_cached_catalog_ignores_unmarked_legacy_data(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "CFG", tmp_path / "config.json")
     (tmp_path / "vault_nwnee.json").write_text(json.dumps([project_item("old", "Old")]), encoding="utf-8")
+
+    assert vault_module.cached_vault_catalog("nwnee") is None
+
+
+def test_cached_catalog_ignores_complete_cache_without_updated_column(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "CFG", tmp_path / "config.json")
+    cached = {"complete": True, "items": [project_item("old", "Old")]}
+    (tmp_path / "vault_nwnee.json").write_text(json.dumps(cached), encoding="utf-8")
 
     assert vault_module.cached_vault_catalog("nwnee") is None
 

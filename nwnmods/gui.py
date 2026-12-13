@@ -26,6 +26,7 @@ from .erf import hak_conflicts, inspect_module, module_requirements
 from .files import CONTENT_DIRS, download, setup_7zip
 from .library import Library
 from .vault import VAULT_GAMES, _author_is_valid, vault_catalog, vault_fetch_bytes, vault_project_info
+from .updates import check_updates
 
 
 def _vault_fields_with_author(fields, item):
@@ -580,6 +581,11 @@ def run_gui(initial_user=None):
             e = ttk.Entry(filter_frame, textvariable=self.q_mods)
             e.pack(side="left", fill="x", expand=True)
             self.q_mods.trace_add("write", lambda *a: self.refresh_mods())
+            self.update_items = {}
+            self.update_status = ttk.Label(filter_frame, text="Vault updates: not checked", style="Secondary.TLabel")
+            self.update_status.pack(side="right", padx=(6, 2))
+            ttk.Button(filter_frame, text="Update Selected", command=self.update_selected_ui).pack(side="right", padx=2)
+            ttk.Button(filter_frame, text="Check Updates", command=self.check_updates_ui).pack(side="right", padx=2)
 
             # Detail-panel state (must exist before any <<TreeviewSelect>> fires)
             self._mod_detail_tags = []
@@ -1151,6 +1157,71 @@ def run_gui(initial_user=None):
                 self.log(f"Installed dependency plan item: {name}")
             self.refresh_all()
             return installed
+
+        def check_updates_ui(self):
+            if not self._need_lib():
+                return
+            self.update_status.configure(text="Checking Vault updates...")
+            self.bg(lambda: check_updates(self.lib), self._updates_loaded,
+                    lambda e: self._updates_failed(e))
+
+        def _updates_loaded(self, updates):
+            self.update_items = {item["name"]: item for item in updates}
+            status = f"{len(updates)} Vault update{'s' if len(updates) != 1 else ''}"
+            if not updates.complete:
+                status += " (catalog incomplete)"
+            self.update_status.configure(text=status)
+            self.log(status)
+
+        def _updates_failed(self, error):
+            self.update_status.configure(text="Vault update check failed")
+            self.log(f"Vault update check failed: {error}")
+            messagebox.showerror("Vault Updates", str(error))
+
+        def update_selected_ui(self):
+            if not self._need_lib():
+                return
+            selection = self.tv_mods.selection()
+            if not selection:
+                return messagebox.showinfo("Update Mod", "Select an installed mod first.")
+            name = selection[0]
+            update = self.update_items.get(name)
+            if update is None:
+                if not self.update_items:
+                    self.check_updates_ui()
+                    return messagebox.showinfo("Update Mod", "Checking for updates; click Update Selected again when complete.")
+                return messagebox.showinfo("Update Mod", f"No newer Vault version found for {name}.")
+            self.bg(lambda: self.lib.update_plan(name, update), self._update_plan_ready,
+                    lambda e: messagebox.showerror("Update Mod", str(e)))
+
+        def _update_plan_ready(self, plan):
+            if not plan["ready"]:
+                if not plan["files"]:
+                    return messagebox.showerror("Update Mod", plan["reason"])
+                choices = "\n".join(f"{index + 1}. {file['name']}" for index, file in enumerate(plan["files"]))
+                choice = simpledialog.askinteger("Choose Update File", f"Select a direct file:\n{choices}",
+                                                 minvalue=1, maxvalue=len(plan["files"]), parent=self)
+                if choice is None:
+                    return
+                file_url = plan["files"][choice - 1]["url"]
+                update = self.update_items.get(plan["name"])
+                self.bg(lambda: self.lib.update_plan(plan["name"], update, file_url),
+                        self._update_plan_ready, lambda e: messagebox.showerror("Update Mod", str(e)))
+                return
+            if not messagebox.askyesno(
+                    "Confirm Update",
+                    f"Install the newer Vault version of {plan['name']}?\n\n"
+                    "The current version and downloaded archive will be retained in .nwnmods/trash/."):
+                return
+            result = self.guard(lambda: self.lib.execute_update(
+                plan["name"], plan, lowercase=self.v_lower.get(), on_conflict=self.ask_conflict))
+            if result is None:
+                return
+            self.log(f"Updated {result['name']}; previous version retained in {result['backup_dir']}.")
+            self.update_items.pop(result["name"], None)
+            count = len(self.update_items)
+            self.update_status.configure(text=f"{count} Vault update{'s' if count != 1 else ''}")
+            self.refresh_all()
 
         def inspect_module_ui(self):
             if not self._need_lib():

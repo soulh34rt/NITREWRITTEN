@@ -446,6 +446,18 @@ class Library:
         from .dependencies import execute_plan
         return execute_plan(self, plan, **kwargs)
 
+    def check_updates(self, catalog=None):
+        from .updates import check_updates
+        return check_updates(self, catalog)
+
+    def update_plan(self, name, update=None, file_url=None):
+        from .updates import update_plan
+        return update_plan(self, name, update, file_url)
+
+    def execute_update(self, name, plan, **kwargs):
+        from .updates import execute_update
+        return execute_update(self, name, plan, **kwargs)
+
     def dependents(self, name):
         return [n for n, m in self.mods.items() if name in (m.get("requires") or [])]
 

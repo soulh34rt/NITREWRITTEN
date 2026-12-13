@@ -59,6 +59,12 @@ def cli(argv):
     hc.add_argument("items", nargs="+", metavar="module-or-hak")
     dp = sp.add_parser("deps", help="preview dependencies for a mod, module, or Vault project")
     dp.add_argument("mod")
+    sp.add_parser("updates", help="list installed Vault projects with newer updates")
+    up = sp.add_parser("update", help="preview or install a newer Vault version of an installed mod")
+    up.add_argument("name")
+    up.add_argument("--yes", action="store_true", help="install the update after preview")
+    up.add_argument("--file-url", help="choose a specific direct Vault file")
+    up.add_argument("--force", action="store_true", help="overwrite conflicting files with backup")
     for c in ("enable", "disable", "remove"):
         p = sp.add_parser(c)
         p.add_argument("name")
@@ -170,6 +176,38 @@ def cli(argv):
         lib = Library(g.user)
         plan = lib.plan_install(a.mod)
         _print_dependency_plan(plan)
+        return
+    if a.cmd == "updates":
+        g = pick(a)
+        updates = Library(g.user).check_updates()
+        if updates:
+            for item in updates:
+                print(f"{item['name']}: installed {item['installed_at']}; Vault updated {item['updated']} ({item['url']})")
+        else:
+            print("No newer Vault versions found.")
+        if not updates.complete:
+            print(f"Catalog incomplete: {updates.reason or 'some results may be missing.'}")
+        return
+    if a.cmd == "update":
+        g = pick(a)
+        lib = Library(g.user)
+        plan = lib.update_plan(a.name, file_url=a.file_url)
+        print(f"Update preview for {a.name}: Vault updated {plan['updated'] or 'date unavailable'}")
+        if not plan["ready"]:
+            print(plan["reason"])
+            for index, file in enumerate(plan["files"], 1):
+                print(f"  {index}. {file['name']} — {file['url']}")
+            if a.yes:
+                raise Err("Select a direct update file with --file-url before using --yes.")
+            return
+        print(f"Selected file: {plan['file']['name']} ({plan['file']['url']})")
+        print("The installed version will be moved to .nwnmods/trash/ before replacement.")
+        if not a.yes:
+            print("Preview only; rerun with --yes to install this update.")
+            return
+        result = lib.execute_update(a.name, plan, lowercase=load_cfg()["lowercase"],
+                                    on_conflict=lambda c: "overwrite" if a.force else "skip")
+        print(f"[OK] updated {result['name']}; previous files and downloaded archive retained in trash.")
         return
     g = pick(a)
     if a.cmd == "inspect":

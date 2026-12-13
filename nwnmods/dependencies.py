@@ -7,8 +7,9 @@ from urllib.parse import urlparse, urlsplit
 
 from ._common import Err
 from .erf import inspect_module, module_requirements
-from .files import download, extract
-from .vault import cached_project_info, cached_vault_catalog, validate_vault_url, vault_project_info
+from .files import extract
+from .vault import (cached_project_info, cached_vault_catalog, validate_vault_url, vault_download,
+                    vault_project_info)
 
 
 MAX_DEPENDENCY_DEPTH = 5
@@ -502,7 +503,7 @@ def execute_plan(library, plan, selected=None, lowercase=True, on_conflict=None)
                     download_root = library._new_trash_root("dependency-downloads")
                 download_dir = download_root / str(index)
                 download_dir.mkdir(parents=True, exist_ok=True)
-                archive = download(url, download_dir, node.get("url"), node.get("file_name"))
+                archive = vault_download(url, download_dir, node.get("url"), node.get("file_name"))
             requires = [items[dep]["name"] for dep in node.get("dependencies", []) if dep in items]
             installed_name = library.install(archive, node["name"], lowercase, on_conflict,
                                              source=node.get("url") or node.get("source"),

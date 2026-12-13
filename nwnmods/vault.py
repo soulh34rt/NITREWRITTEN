@@ -5,12 +5,13 @@ import re
 import threading
 import time
 import urllib.request
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlsplit, urlunparse
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse, urlsplit, urlunparse
 
 from . import config
-from ._common import Err, UA
+from ._common import Err, MAX_FILE_BYTES, UA
 
 
 VAULT = "https://neverwintervault.org"
@@ -59,10 +60,11 @@ def cached_vault_catalog(game="nwnee"):
     for item in items:
         if (not isinstance(item, dict) or not isinstance(item.get("title"), str) or len(item["title"]) > 512
                 or not isinstance(item.get("url"), str) or len(item["url"]) > 2048
-                or not _is_project_url(item["url"])):
+                or not _is_project_url(item["url"]) or "updated" not in item or "updated_raw" not in item):
             return None
-        if any(not isinstance(item.get(field), str) or len(item[field]) > limit
-               for field, limit in (("author", 512), ("desc", 3000), ("cat", 512), ("posted", 64))):
+        if any(not isinstance(item.get(field, ""), str) or len(item.get(field, "")) > limit
+               for field, limit in (("author", 512), ("desc", 3000), ("cat", 512), ("posted", 64),
+                                    ("updated", 64), ("updated_raw", 128))):
             return None
     return CatalogResult(items)
 
@@ -240,6 +242,73 @@ def vault_fetch_bytes(url):
     return data
 
 
+def vault_download(url, dest_dir, referer=None, fallback=None, max_bytes=MAX_FILE_BYTES):
+    global _LAST_VAULT_REQUEST
+    url = validate_vault_url(url)
+    if referer:
+        referer = validate_vault_url(referer)
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not 1 <= max_bytes <= MAX_FILE_BYTES:
+        raise Err("Invalid Vault download size limit.")
+    from .files import _safe_filename
+
+    headers = {"User-Agent": UA}
+    if referer:
+        headers["Referer"] = referer
+    dest_dir = Path(dest_dir)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise Err(f"Could not create Vault download folder: {e}") from e
+    partial = None
+    try:
+        with _VAULT_REQUEST_LOCK:
+            delay = MIN_VAULT_REQUEST_INTERVAL - (time.monotonic() - _LAST_VAULT_REQUEST)
+            if delay > 0:
+                time.sleep(delay)
+            _LAST_VAULT_REQUEST = time.monotonic()
+            opener = urllib.request.build_opener(_VaultRedirectHandler())
+            request = urllib.request.Request(url, headers=headers)
+            with opener.open(request, timeout=90) as response:
+                if response.headers.get("Content-Type", "").lower().startswith("text/html"):
+                    raise Err("Neverwinter Vault did not return a downloadable file.")
+                disposition = response.headers.get("Content-Disposition", "")
+                match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disposition, re.I)
+                name = unquote(match.group(1)) if match else Path(urlparse(response.geturl()).path).name
+                name = _safe_filename(name, fallback or "download.zip")
+                partial = dest_dir / f"{name}.part"
+                suffix = 1
+                while partial.exists():
+                    partial = dest_dir / f"{name}.{suffix}.part"
+                    suffix += 1
+                    if suffix > 1000:
+                        raise Err("Could not create a unique Vault download file.")
+                total = 0
+                with partial.open("xb") as output:
+                    while True:
+                        chunk = response.read(64 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise Err(f"Vault download exceeds the size limit; partial data remains in '{partial}'.")
+                        output.write(chunk)
+        if total == 0:
+            raise Err(f"Vault download is empty; empty file remains in '{partial}'.")
+        target = partial.with_suffix("")
+        if target.exists():
+            raise Err(f"Vault download target already exists: {target}")
+        partial.replace(target)
+        return target
+    except Err:
+        raise
+    except OSError as e:
+        suffix = f" Partial data remains in '{partial}'." if partial else ""
+        raise Err(f"Vault download failed: {e}.{suffix}") from e
+    except Exception as e:  # noqa: BLE001
+        suffix = f" Partial data remains in '{partial}'." if partial else ""
+        raise Err(f"Vault download failed: {e}.{suffix}") from e
+
+
 def _project_cache_path(url):
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
     return config.CFG.parent / "vault_projects" / f"{digest}.json"
@@ -341,6 +410,40 @@ def _norm(t: str) -> str:
     return " ".join(t.split())
 
 
+def parse_vault_updated(value, now=None):
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        return ""
+    value = _norm(value)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed.replace(microsecond=0).isoformat()
+    except ValueError:
+        pass
+    if value.casefold() == "yesterday":
+        now = now or datetime.now()
+        return (now - timedelta(days=1)).replace(microsecond=0).isoformat()
+    pattern = re.compile(r"(\d+)\s*(seconds?|secs?|sec|minutes?|mins?|min|hours?|hrs?|hr|days?|weeks?|wks?)\b", re.I)
+    matches = list(pattern.finditer(value))
+    remaining = pattern.sub("", value).strip(" ,")
+    if not matches or remaining.casefold() not in ("", "ago"):
+        return ""
+    seconds = 0
+    units = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600,
+             "hr": 3600, "day": 86400, "week": 604800, "wk": 604800}
+    for match in matches:
+        unit = match.group(2).casefold().rstrip("s")
+        unit = {"secs": "sec", "mins": "min", "hrs": "hr", "wks": "wk"}.get(unit, unit)
+        if unit not in units:
+            return ""
+        seconds += int(match.group(1)) * units[unit]
+        if seconds > 10 * 365 * 86400:
+            return ""
+    now = now or datetime.now()
+    return (now - timedelta(seconds=seconds)).replace(microsecond=0).isoformat()
+
+
 class _CatalogParser(HTMLParser):
     """Catalog tables: Capture | Name | Author | Description | Posted | Updated | Votes."""
 
@@ -357,7 +460,7 @@ class _CatalogParser(HTMLParser):
         elif tag == "tr":
             self._row = []
         elif tag in ("td", "th") and self._row is not None:
-            self._cell = {"t": [], "h": []}
+            self._cell = {"t": [], "h": [], "class": a.get("class", "")}
         elif tag == "a" and self._cell is not None and a.get("href"):
             self._cell["h"].append(a["href"])
         elif tag == "br" and self._cell is not None:
@@ -381,7 +484,8 @@ class _CatalogParser(HTMLParser):
 
     def _finish(self, row):
         texts = [_norm("".join(c["t"])) for c in row]
-        idx = next((i for i, c in enumerate(row) if texts[i] and any("/project/" in h for h in c["h"])), None)
+        idx = next((i for i, c in enumerate(row) if texts[i]
+                    and any("/project/" in h for h in c["h"])), None)
         if idx is None:
             return
         href = next(h for h in row[idx]["h"] if "/project/" in h)
@@ -389,22 +493,38 @@ class _CatalogParser(HTMLParser):
         if not _is_project_url(url):
             return
         parts = urlparse(url).path.strip("/").split("/")
-        get = lambda k: texts[k] if k < len(texts) else ""  # noqa: E731
-        vote_text = texts[-1] if texts and texts[-1].lstrip("-").isdigit() else "0"
+        def column_text(class_name, fallback_index=None):
+            for cell, text in zip(row, texts):
+                if class_name in (cell.get("class") or "").split():
+                    return text
+            if fallback_index is not None and fallback_index < len(texts):
+                return texts[fallback_index]
+            return ""
+
+        author = column_text("views-field-name", idx + 1)
+        desc = column_text("views-field-body", idx + 2)
+        posted = column_text("views-field-created", idx + 3)
+        updated_raw = column_text("views-field-changed", idx + 4 if len(texts) >= idx + 6 else None)
+        vote_text = column_text("views-field-value")
+        if not vote_text:
+            vote_text = texts[-1] if texts else ""
+        vote_text = vote_text if vote_text.lstrip("-").isdigit() else "0"
         if len(vote_text) > 12:
             self.invalid = True
             return
         votes = int(vote_text)
-        title, author, desc = texts[idx], get(idx + 1), get(idx + 2)
-        posted = get(idx + 3)
+        title = texts[idx]
+        updated = parse_vault_updated(updated_raw)
         if (len(self.items) >= MAX_CATALOG_PAGE_ITEMS or len(title) > 512 or len(author) > 512
-                or len(desc) > 3000 or len(self.cat) > 512 or len(posted) > 64 or len(url) > 2048):
+                or len(desc) > 3000 or len(self.cat) > 512 or len(posted) > 64
+                or len(updated_raw) > 128 or len(url) > 2048):
             self.invalid = True
             return
         self.items.append({
             "title": title, "url": url, "game": parts[1] if len(parts) > 1 else "",
             "cat": self.cat or (parts[2].replace("-", " ").title() if len(parts) > 2 else ""),
-            "author": author, "desc": desc, "posted": posted, "votes": int(votes)})
+            "author": author, "desc": desc, "posted": posted, "updated": updated,
+            "updated_raw": updated_raw, "votes": votes})
 
 
 def parse_catalog(html: str, base: str):
