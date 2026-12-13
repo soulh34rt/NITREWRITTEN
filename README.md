@@ -1,3 +1,5 @@
+![NITREWRITTEN](resources/banner-readme-v2.png)
+
 # NITREWRITTEN
 NITREWRITTEN is a mod manager for Neverwinter Nights: Enhanced Edition and Diamond on Linux and Windows. I maintain it as a one-person project inspired by [NIT](https://neverwintervault.org/project/nwn1/other/tool/neverwinter-nights-mod-installer-tool-nit) by Surazal. It is independent and is not affiliated with NIT or its creator, Beamdog, BioWare, or Wizards of the Coast.
 
