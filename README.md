@@ -48,7 +48,7 @@ python -m nwnmods
 
 ## command line
 
-The current parser exposes 46 top-level commands. Some commands, such as `workshop`, `alias`, and `group`, have subcommands. Run `python -m nwnmods --help` or use `--help` on a command for its arguments.
+The current parser exposes 46 commands at the top level. Some commands, such as `workshop`, `alias`, and `group`, have subcommands. Run `python -m nwnmods --help` or use `--help` on a command for its arguments.
 
 | command | what it does |
 | --- | --- |
@@ -75,7 +75,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development and test instructions. Re
 
 ## credits
 
-The Neverwinter Vault provides the project catalog and images shown in the Vault tab. 7-Zip is used for archive extraction; optional external tools include `unrar` for RAR archives and FFmpeg for BIK-to-WBM conversion. These tools keep their own licenses. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for third-party license information.
+The Neverwinter Vault provides the project catalog and images shown in the Vault tab. 7-Zip ([https://www.7-zip.org/](https://www.7-zip.org/)) is used for archive extraction; optional external tools include `unrar` for RAR archives and FFmpeg for BIK-to-WBM conversion. These tools keep their own licenses. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for third-party license information.
+
+NITREWRITTEN was made by ada_dev. Run `nwnmods about` to see the application version and credits.
 
 ## license
 

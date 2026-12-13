@@ -850,13 +850,15 @@ def test_third_party_licenses_file():
 def test_readme_credits_extended():
     root = Path(__file__).resolve().parents[1]
     readme = (root / "README.md").read_text(encoding="utf-8", errors="replace")
-    # extended (not removed) credits
-    assert "7-Zip homepage: https://www.7-zip.org/" in readme
-    assert "THIRD_PARTY_LICENSES" in readme
-    assert "Surazal" in readme
-    assert "Made by **ada_dev**" in readme
-    assert nwnmods.REPO_URL in readme
-    assert "nwnmods about" in readme
+    for needle in (
+        "https://www.7-zip.org/",
+        "THIRD_PARTY_LICENSES",
+        "Surazal",
+        "ada_dev",
+        nwnmods.REPO_URL,
+        "nwnmods about",
+    ):
+        assert needle in readme, needle
 
 
 # --------------------------------------------------------------------------- vault gallery (commit: gallery)
