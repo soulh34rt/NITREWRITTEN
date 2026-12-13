@@ -20,12 +20,14 @@ CFG = cfg_dir() / "config.json"
 
 
 def load_cfg() -> dict:
-    d = {"manual": [], "lowercase": True, "policy": "ask", "last": None, "user_override": {}, "ffmpeg_path": None, "convert_bik": True, "ext_map": None, "ignore_ext": None, "ignore_names": None, "folder_aliases": {}, "installations": {}, "basic_mode": False, "splash_enabled": False, "splash_image": None, "splash_ms": 2000, "vault_cache_mb": 200, "vault_view": "list"}
+    d = {"manual": [], "lowercase": True, "policy": "ask", "last": None, "user_override": {}, "ffmpeg_path": None, "convert_bik": True, "ext_map": None, "ignore_ext": None, "ignore_names": None, "folder_aliases": {}, "installations": {}, "basic_mode": False, "splash_enabled": False, "splash_image": None, "splash_ms": 2000, "vault_cache_mb": 200, "vault_view": "list", "language": "en"}
     try:
         if CFG.exists():
             d.update(json.loads(CFG.read_text(encoding="utf-8")))
     except Exception as e:  # noqa: BLE001
         sys.stderr.write(f"nwnmods: could not read config {CFG}: {e!r}\n")
+    if not isinstance(d.get("language"), str) or d["language"] not in {"en", "es"}:
+        d["language"] = "en"
     return d
 
 
@@ -36,7 +38,8 @@ def save_cfg(c: dict):
     tmp.replace(CFG)
 
 
-def update_settings(lowercase, policy, dark_mode, convert_bik, basic_mode, splash_enabled=None, game_root=None) -> dict:
+def update_settings(lowercase, policy, dark_mode, convert_bik, basic_mode, splash_enabled=None, game_root=None,
+                    language=None) -> dict:
     """Persist the Settings tab fields on top of the config currently on disk.
 
     The config is re-read first so that values changed through other paths (splash image,
@@ -48,6 +51,8 @@ def update_settings(lowercase, policy, dark_mode, convert_bik, basic_mode, splas
     cfg["dark_mode"] = dark_mode
     cfg["convert_bik"] = convert_bik
     set_basic_mode(cfg, basic_mode)
+    if language is not None:
+        cfg["language"] = language if isinstance(language, str) and language in {"en", "es"} else "en"
     if splash_enabled is not None:
         cfg["splash_enabled"] = bool(splash_enabled)
     if game_root is not None:

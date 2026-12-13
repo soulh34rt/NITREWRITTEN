@@ -25,6 +25,7 @@ from .detection import (Game, classify, detect_all, launch, launch_preferred,
 from .erf import hak_conflicts, inspect_module, module_requirements
 from .files import CONTENT_DIRS, download, setup_7zip
 from .library import Library
+from .texts import normalize_language, translate
 from .vault import VAULT_GAMES, _author_is_valid, vault_catalog, vault_fetch_bytes, vault_project_info
 from .updates import check_updates
 
@@ -37,6 +38,10 @@ def _vault_fields_with_author(fields, item):
         if _author_is_valid(author):
             result["Author"] = author
     return result
+
+
+def _localized_filetypes(filetypes, language):
+    return [(translate(label, language), pattern) for label, pattern in filetypes]
 
 
 def _sort_treeview(tree, column, descending=False):
@@ -112,16 +117,16 @@ MOD_FILETYPES = [("Mods & Packages", "*.zip *.7z *.rar *.tar *.gz *.bz2 *.xz *.h
                  ("All Files", "*.*")]
 
 
-def _ask_conflict(policy, conf):
+def _ask_conflict(policy, conf, language="en"):
     """Conflict policy shared by the advanced GUI and the basic mode window."""
     if policy in ("overwrite", "skip"):
         return policy
     lines = "\n".join(f"\u2022 {r}  \u2190  {o}" for r, o in conf[:12])
-    more = f"\n\u2026 and {len(conf) - 12} more" if len(conf) > 12 else ""
+    more = translate("\n\u2026 and {count} more", language, count=len(conf) - 12) if len(conf) > 12 else ""
     r = messagebox.askyesnocancel(
-        "File Conflicts",
-        f"{len(conf)} file(s) already exist:\n\n{lines}{more}\n\nYes = Overwrite (with backup)\n"
-        "No = Skip them\nCancel = Abort installation")
+        translate("File Conflicts", language),
+        translate("{count} file(s) already exist:\n\n{lines}{more}\n\nYes = Overwrite (with backup)\nNo = Skip them\nCancel = Abort installation",
+                  language, count=len(conf), lines=lines, more=more))
     return "overwrite" if r else ("skip" if r is False else "cancel")
 
 
@@ -163,7 +168,9 @@ def basic_install(paths, cfg, on_conflict=None, games=None):
     results = []
     for p in paths:
         try:
-            n = lib.install(p, None, lower, on_conflict or (lambda conf: _ask_conflict(policy, conf)))
+            language = normalize_language(cfg.get("language", "en"))
+            n = lib.install(p, None, lower,
+                            on_conflict or (lambda conf: _ask_conflict(policy, conf, language)))
             results.append((p, n, None, list(lib.last_skipped)))
         except Err as e:
             results.append((p, None, str(e), list(lib.last_skipped)))
@@ -203,6 +210,10 @@ def run_gui(initial_user=None):
                 pass
             
             self.cfg = load_cfg()
+            self.language = normalize_language(self.cfg.get("language", "en"))
+            self.selected_language = self.language
+            self._language_restart_notified = False
+            self.title(self._tr("NITREWRITTEN - NWN Mod Manager"))
             self.games, self.game, self.lib = [], None, None
             self.vault_items, self.vault_info, self.vault_sel = [], {}, None
             self.vault_shown, self.vault_busy, self.vault_sort, self._img = [], False, ("posted", True), None
@@ -258,20 +269,19 @@ def run_gui(initial_user=None):
             
             style.configure("TCombobox", fieldbackground=field_bg, background=btn_bg, foreground=fg, arrowcolor=fg, bordercolor=border)
             style.map("TCombobox", fieldbackground=[("readonly", field_bg)], foreground=[("readonly", fg)])
-            
             style.configure("TEntry", fieldbackground=field_bg, foreground=fg, insertcolor=fg, bordercolor=border)
             style.map("TEntry", fieldbackground=[("readonly", field_bg)], foreground=[("readonly", fg)])
-            
+
             style.configure("TSeparator", background=border)
             style.configure("TPanedwindow", background=bg)
-            
+
             style.configure("TCheckbutton", background=bg, foreground=fg)
             style.map("TCheckbutton", background=[("active", bg)], foreground=[("active", fg)])
 
             self.configure(background=bg)
             if hasattr(self, "banner_lbl"):
                 self.banner_lbl.configure(background=bg)
-            
+
             if hasattr(self, "logbox"):
                 self.logbox.configure(background=tree_bg, foreground=fg,
                                       insertbackground=fg,
@@ -284,34 +294,53 @@ def run_gui(initial_user=None):
                                      highlightthickness=1,
                                      highlightbackground=border,
                                      borderwidth=0)
-            
-            # Listbox/Text widgets need manual config as they are tk not ttk
-            listbox_args = {"background": tree_bg, "foreground": tree_fg, 
+
+            listbox_args = {"background": tree_bg, "foreground": tree_fg,
                             "selectbackground": header_fg, "borderwidth": 0, "highlightthickness": 1,
                             "highlightbackground": "#444" if dark else "#ccc"}
             for attr in ("lb_prof", "lb_bak", "lb_vfiles", "lb_games"):
                 if hasattr(self, attr):
                     getattr(self, attr).configure(**listbox_args)
 
-            # Global tag configuration for text widgets if needed
             if hasattr(self, "v_det"):
                 self.v_det.tag_configure("header", foreground=header_fg, font=("Segoe UI", 12, "bold"))
                 self.v_det.tag_configure("field", foreground=secondary_fg)
 
-            # Mod list state colors (STATE_COLORS is the single source of truth)
             if hasattr(self, "tv_mods"):
                 self._config_mod_tags()
                 self._update_mod_mark()
             if hasattr(self, "_legend_labels"):
                 for st, lbl in self._legend_labels.items():
                     lbl.configure(fg=self._state_palette[st][0], bg=panel)
-            # Detail panel tags + refresh (conflict section must follow the theme)
             self._det_colors = {"fg": fg, "header": header_fg, "secondary": secondary_fg, "bg": tree_bg}
             if hasattr(self, "mod_det"):
                 self._config_mod_detail_tags()
                 self._update_mod_detail()
             if hasattr(self, "_mod_tip") and self._mod_tip is not None:
                 self._hide_mod_tooltip()
+
+        def _tr(self, value, **values):
+            return translate(value, self.language, **values)
+
+        def _translate_widget_tree(self, widget=None):
+            widget = self if widget is None else widget
+            try:
+                if isinstance(widget, ttk.Notebook):
+                    for tab in widget.tabs():
+                        current = widget.tab(tab, "text")
+                        widget.tab(tab, text=self._tr(current))
+                elif isinstance(widget, ttk.Treeview):
+                    for column in widget["columns"]:
+                        current = widget.heading(column, "text")
+                        widget.heading(column, text=self._tr(current))
+                else:
+                    current = widget.cget("text")
+                    if current:
+                        widget.configure(text=self._tr(current))
+            except (tk.TclError, TypeError, AttributeError):
+                pass
+            for child in widget.winfo_children():
+                self._translate_widget_tree(child)
 
         # ---- construccion
         def _build(self):
@@ -364,12 +393,13 @@ def run_gui(initial_user=None):
             self.status_left.pack(side="left")
             self.status_right = ttk.Label(sb, text="", style="Secondary.TLabel")
             self.status_right.pack(side="right")
+            self._translate_widget_tree()
 
         def _btns(self, parent, items):
             f = ttk.Frame(parent)
             f.pack(fill="x", pady=(0, 6))
             for txt, fn in items:
-                ttk.Button(f, text=txt, command=fn).pack(side="left", padx=2)
+                ttk.Button(f, text=self._tr(txt), command=fn).pack(side="left", padx=2)
             return f
 
         def _tree(self, parent, cols, widths):
@@ -377,7 +407,7 @@ def run_gui(initial_user=None):
             fr.pack(fill="both", expand=True)
             tv = ttk.Treeview(fr, columns=cols, show="headings", selectmode="extended")
             for c, w in zip(cols, widths):
-                tv.heading(c, text=c.capitalize())
+                tv.heading(c, text=self._tr(c.capitalize()))
                 tv.column(c, width=w, anchor="w")
             sb = ttk.Scrollbar(fr, command=tv.yview)
 
@@ -461,7 +491,7 @@ def run_gui(initial_user=None):
             sel = self.tv_mods.selection()
             name = sel[0] if sel else None
             if not self.lib or not name or name not in self.lib.mods:
-                det.insert("end", "Select a mod to see its details and conflicts.", ("value",))
+                det.insert("end", self._tr("Select a mod to see its details and conflicts."), ("value",))
                 det.configure(state="disabled")
                 return
             m = self.lib.mods[name]
@@ -469,7 +499,7 @@ def run_gui(initial_user=None):
             conflicts = getattr(self, "_mod_conflicts", {}).get(name, {})
             state = mod_state(m["enabled"], name in partners)
             det.insert("end", f"{name}\n", "header")
-            status = f"{STATE_SYMBOLS[state]} {STATE_LABELS[state]}"
+            status = f"{STATE_SYMBOLS[state]} {self._tr(STATE_LABELS[state])}"
             if state == "conflict":
                 status += f" ({len(partners[name])})"
             det.insert("end", f"{status}\n\n", f"state_{state}")
@@ -480,10 +510,10 @@ def run_gui(initial_user=None):
                 ("Author", m.get("author") or "-"),
                 ("Notes", m.get("notes") or "-"),
             ):
-                det.insert("end", f"{label}: ", "field")
+                det.insert("end", f"{self._tr(label)}: ", "field")
                 det.insert("end", f"{value}\n", "value")
             if conflicts:
-                det.insert("end", "\nConflicts\n", "section")
+                det.insert("end", f"\n{self._tr('Conflicts')}\n", "section")
                 show_all = name in self._detail_expanded
                 total = 0
                 for other in sorted(conflicts):
@@ -498,16 +528,17 @@ def run_gui(initial_user=None):
                     for f in shown:
                         det.insert("end", f"  {f}\n", "file")
                     if not show_all and len(files) > len(shown):
-                        det.insert("end", f"  ... {len(files) - len(shown)} more\n", "field")
+                        det.insert("end", f"  ... {len(files) - len(shown)} {self._tr('more')}\n", "field")
                 if total > 10:
-                    label = "Hide extra files" if show_all else f"Show all files ({total})"
+                    label = (self._tr("Hide extra files") if show_all
+                             else self._tr("Show all files ({count})", count=total))
                     tag = "toggle::all"
                     det.insert("end", f"\n{label}\n", ("toggle", tag))
                     det.tag_bind(tag, "<Button-1>", lambda _e: self._toggle_detail_files())
                     self._mod_detail_tags.append(tag)
             else:
-                note = ("Mod is disabled - disabled mods never conflict."
-                        if not m["enabled"] else "No conflicts with other active mods.")
+                note = (self._tr("Mod is disabled - disabled mods never conflict.")
+                        if not m["enabled"] else self._tr("No conflicts with other active mods."))
                 det.insert("end", f"\n{note}\n", "value")
             det.configure(state="disabled")
 
@@ -544,7 +575,7 @@ def run_gui(initial_user=None):
             if not names:
                 self._hide_mod_tooltip()
                 return
-            text = "Conflicts with: " + ", ".join(names)
+            text = self._tr("Conflicts with: {mods}", mods=", ".join(names))
             tip = getattr(self, "_mod_tip", None)
             if tip is None:
                 tip = tk.Toplevel(self)
@@ -607,7 +638,7 @@ def run_gui(initial_user=None):
             leg.pack(fill="x", side="bottom", pady=(4, 0))
             self._legend_labels = {}
             for st in ("active", "disabled", "conflict"):
-                lbl = tk.Label(leg, text=f"{STATE_SYMBOLS[st]} {STATE_LABELS[st]}",
+                lbl = tk.Label(leg, text=f"{STATE_SYMBOLS[st]} {self._tr(STATE_LABELS[st])}",
                                fg=self._state_palette[st][0], bg=self._panel_bg,
                                font=("Segoe UI", 10))
                 lbl.pack(side="left", padx=(0, 14))
@@ -690,21 +721,25 @@ def run_gui(initial_user=None):
                 return
             self.lb_saves.delete(0, "end")
             rows, active = self.lib.saves_list()
-            self.lb_saves.insert("end", f"Active: {active or '(none)'}")
+            self.lb_saves.insert("end", self._tr("Active: {active}", active=active or "(none)"))
             for sub, rel, size, owner in rows[:200]:
-                self.lb_saves.insert("end", f"{owner} | {sub}/{rel} ({size} B)")
+                self.lb_saves.insert("end", self._tr("{owner} | {folder}/{file} ({size} B)",
+                                                       owner=owner, folder=sub, file=rel, size=size))
 
         def saves_list_ui(self):
             if not self._need_lib():
                 return
             self.refresh_saves()
             rows, active = self.lib.saves_list()
-            self._text_window("Save sets", "\n".join(f"{o} | {s}/{r} ({sz} B)" for s, r, sz, o in rows) or "No saves.")
+            text = "\n".join(self._tr("{owner} | {folder}/{file} ({size} B)",
+                                      owner=owner, folder=sub, file=rel, size=size)
+                               for sub, rel, size, owner in rows)
+            self._text_window(self._tr("Save sets"), text or self._tr("No saves."))
 
         def saves_switch_ui(self):
             if not self._need_lib():
                 return
-            mod = simpledialog.askstring("Switch saves", "Mod/campaign name:")
+            mod = simpledialog.askstring(self._tr("Switch saves"), self._tr("Mod/campaign name:"))
             if mod:
                 self.guard(self.lib.saves_switch, mod)
                 self.log(f"Saves switched to '{mod}'")
@@ -713,7 +748,7 @@ def run_gui(initial_user=None):
         def saves_archive_ui(self):
             if not self._need_lib():
                 return
-            mod = simpledialog.askstring("Archive saves", "Mod/campaign name:")
+            mod = simpledialog.askstring(self._tr("Archive saves"), self._tr("Mod/campaign name:"))
             if mod:
                 p = self.guard(self.lib.saves_archive, mod)
                 if p:
@@ -723,15 +758,24 @@ def run_gui(initial_user=None):
         def saves_restore_ui(self):
             if not self._need_lib():
                 return
-            mod = simpledialog.askstring("Restore saves", "Mod/campaign name:")
+            mod = simpledialog.askstring(self._tr("Restore saves"), self._tr("Mod/campaign name:"))
             if mod:
-                froma = messagebox.askyesno("From archive?", "Restore from compressed archive?")
+                froma = messagebox.askyesno(self._tr("From archive?"), self._tr("Restore from compressed archive?"))
                 self.guard(self.lib.saves_restore, mod, from_archive=froma)
                 self.log(f"Restored saves for '{mod}'")
                 self.refresh_saves()
 
         def _build_settings(self):
             p = self.tab_set
+            ttk.Label(p, text=self._tr("Language:")).pack(anchor="w", pady=(4, 2))
+            self.language_labels = {self._tr("English"): "en", self._tr("Spanish"): "es"}
+            current_language = self._tr("English" if self.selected_language == "en" else "Spanish")
+            self.v_language = tk.StringVar(value=current_language)
+            language_box = ttk.Combobox(p, state="readonly", values=list(self.language_labels),
+                                        textvariable=self.v_language, width=18)
+            language_box.pack(anchor="w", pady=(0, 8))
+            language_box.bind("<<ComboboxSelected>>", self._language_changed)
+
             ttk.Checkbutton(p, text="Dark Mode",
                             variable=self.v_dark, command=self.save_settings).pack(anchor="w", pady=8)
             
@@ -812,10 +856,10 @@ def run_gui(initial_user=None):
                 return fn(*a)
             except Err as e:
                 self.log(f"\u2718 {e}")
-                messagebox.showerror("NWN Mod Manager", str(e))
+                messagebox.showerror(self._tr("NWN Mod Manager"), str(e))
             except Exception as e:  # noqa: BLE001
                 self.log(f"\u2718 Unexpected error: {e!r}")
-                messagebox.showerror("Unexpected error", repr(e))
+                messagebox.showerror(self._tr("Unexpected error"), repr(e))
             finally:
                 self.configure(cursor="")
 
@@ -825,28 +869,38 @@ def run_gui(initial_user=None):
                 self.v_lower.get(), self.v_policy.get(), self.v_dark.get(), self.v_convert_bik.get(),
                 self.v_basic.get(),
                 splash_enabled=self.v_splash.get() if hasattr(self, "v_splash") else None,
-                game_root=self.game.root if self.game is not None else None)
+                game_root=self.game.root if self.game is not None else None,
+                language=self.selected_language)
             self._apply_theme()
+            if self.selected_language != self.language and not self._language_restart_notified:
+                self._language_restart_notified = True
+                messagebox.showinfo(self._tr("Restart required"), self._tr("Restart the app to apply the selected language."))
+
+        def _language_changed(self, _event=None):
+            self.selected_language = self.language_labels.get(self.v_language.get(), self.language)
+            self.save_settings()
 
         # ---- NWN start screen + app splash (Settings)
         def refresh_startscreen_label(self):
             if not hasattr(self, "lbl_startscreen"):
                 return
             if not self.lib:
-                self.lbl_startscreen.configure(text="No game folder selected.")
+                self.lbl_startscreen.configure(text=self._tr("No game folder selected."))
                 return
             cur = self.lib.current_start_screen()
             if cur:
-                self.lbl_startscreen.configure(text=f"Custom: {cur['path']} ({cur['size']} bytes)")
+                self.lbl_startscreen.configure(text=self._tr("Custom: {path} ({size} bytes)",
+                                                               path=cur["path"], size=cur["size"]))
             else:
-                self.lbl_startscreen.configure(text="Game default (no custom image)")
+                self.lbl_startscreen.configure(text=self._tr("Game default (no custom image)"))
 
         def startscreen_choose_ui(self):
             if not self._need_lib():
                 return
             p = filedialog.askopenfilename(
-                title="Select start screen image",
-                filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.tga *.webp"), ("All files", "*.*")])
+                title=self._tr("Select start screen image"),
+                filetypes=_localized_filetypes([("Images", "*.png *.jpg *.jpeg *.bmp *.tga *.webp"),
+                                                ("All files", "*.*")], self.language))
             if not p:
                 return
             dst = self.guard(self.lib.set_start_screen, p)
@@ -858,11 +912,11 @@ def run_gui(initial_user=None):
             if not self._need_lib():
                 return
             if not self.lib.current_start_screen():
-                messagebox.showinfo("Start screen", "No custom start screen in use.")
+                messagebox.showinfo(self._tr("Start screen"), self._tr("No custom start screen in use."))
                 return
-            if not messagebox.askyesno("Restore start screen",
-                                       "Remove the custom start screen?\n\n"
-                                       "It will be kept in .nwnmods/trash/ so you can restore it later."):
+            if not messagebox.askyesno(self._tr("Restore start screen"),
+                                       self._tr("Remove the custom start screen?\n\n"
+                                                "It will be kept in .nwnmods/trash/ so you can restore it later.")):
                 return
             if self.guard(self.lib.restore_start_screen):
                 self.log("Custom start screen removed (kept in .nwnmods/trash/)")
@@ -874,12 +928,14 @@ def run_gui(initial_user=None):
             cfg = load_cfg()
             img = cfg.get("splash_image") or "(none)"
             ms = cfg.get("splash_ms", 2000)
-            self.lbl_splash.configure(text=f"Image: {img}  |  {ms} ms")
+            self.lbl_splash.configure(text=self._tr("Image: {image}  |  {milliseconds} ms",
+                                                    image=img, milliseconds=ms))
 
         def splash_choose_ui(self):
             p = filedialog.askopenfilename(
-                title="Select splash image",
-                filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.gif"), ("All files", "*.*")])
+                title=self._tr("Select splash image"),
+                filetypes=_localized_filetypes([("Images", "*.png *.jpg *.jpeg *.bmp *.gif"),
+                                                ("All files", "*.*")], self.language))
             if not p:
                 return
             cfg = load_cfg()
@@ -898,7 +954,7 @@ def run_gui(initial_user=None):
             self.refresh_splash_label()
 
         def ask_conflict(self, conf):
-            return _ask_conflict(self.v_policy.get(), conf)
+            return _ask_conflict(self.v_policy.get(), conf, self.language)
 
         # ---- instalaciones
         def detect(self, initial_user=None):
@@ -909,7 +965,7 @@ def run_gui(initial_user=None):
             self.log(f"Installations detected: {len(self.games)}")
             if not self.games:
                 self.game = self.lib = None
-                self.status_left.configure(text="No installations found. Use 'Add...' to manually locate your game folder.")
+                self.status_left.configure(text=self._tr("No installations found. Use 'Add...' to manually locate your game folder."))
                 self.refresh_all()
                 return
             last = self.cfg.get("last")
@@ -918,15 +974,15 @@ def run_gui(initial_user=None):
             self.set_game(idx)
 
         def add_folder(self):
-            d = filedialog.askdirectory(title="NWN Installation or Data Folder")
+            d = filedialog.askdirectory(title=self._tr("NWN Installation or Data Folder"))
             if not d:
                 return
             ed = classify(Path(d))
             if ed:
                 self.cfg["manual"].append({"root": d, "edition": ed})
-            elif messagebox.askyesno("Unknown Folder",
-                                     "This doesn't look like a standard NWN installation. Use it as a data folder "
-                                     "(where hak, override, modules... are located)?"):
+            elif messagebox.askyesno(self._tr("Unknown Folder"),
+                                     self._tr("This doesn't look like a standard NWN installation. Use it as a data folder "
+                                              "(where hak, override, modules... are located)?")):
                 self.cfg["manual"].append({"root": d, "edition": "Custom", "user": d})
             else:
                 return
@@ -938,7 +994,7 @@ def run_gui(initial_user=None):
             self.lib = Library(self.game.user)
             self.cfg["last"] = str(self.game.root)
             save_cfg(self.cfg)
-            self.status_left.configure(text=f"Game data: {self.game.user}")
+            self.status_left.configure(text=self._tr("Game data: {path}", path=self.game.user))
             ip = self.cfg.setdefault("installations", {}).setdefault(str(self.game.root), {})
             self.v_lower.set(ip.get("lowercase", self.cfg.get("lowercase", True)))
             self.v_policy.set(ip.get("policy", self.cfg.get("policy", "ask")))
@@ -950,7 +1006,7 @@ def run_gui(initial_user=None):
         def change_user(self):
             if not self.game:
                 return
-            d = filedialog.askdirectory(title="Select Game Data Folder (hak, override, modules...)")
+            d = filedialog.askdirectory(title=self._tr("Select Game Data Folder (hak, override, modules...)") )
             if d:
                 self.cfg["user_override"][str(self.game.root)] = d
                 save_cfg(self.cfg)
@@ -979,7 +1035,7 @@ def run_gui(initial_user=None):
                         if errs:
                             msg = "\\n".join(errs[:20])
                             try:
-                                self.after(0, lambda m=msg: messagebox.showwarning("NWN log", m))
+                                self.after(0, lambda m=msg: messagebox.showwarning(self._tr("NWN log"), m))
                             except Exception:
                                 pass
                     import threading
@@ -993,7 +1049,7 @@ def run_gui(initial_user=None):
             self.refresh_backups()
             self.refresh_saves()
             if hasattr(self, "status_right") and self.lib:
-                self.status_right.configure(text=f"{len(self.lib.mods)} mods")
+                self.status_right.configure(text=self._tr("{count} mods", count=len(self.lib.mods)))
 
         def refresh_mods(self):
             self.tv_mods.delete(*self.tv_mods.get_children())
@@ -1010,7 +1066,7 @@ def run_gui(initial_user=None):
                 hay = f"{n} {m.get('notes','')} {m.get('author','')}".lower()
                 if q in hay:
                     state = mod_state(m["enabled"], n in partners)
-                    label = STATE_LABELS[state]
+                    label = self._tr(STATE_LABELS[state])
                     if state == "conflict":
                         label += f" ({len(partners[n])})"
                     status = f"{STATE_SYMBOLS[state]} {label}"
@@ -1026,18 +1082,20 @@ def run_gui(initial_user=None):
             if not self.lib:
                 return
             cat = self.cat.get()
-            rows = self.lib.scan(None if cat == "(all)" else cat)
+            rows = self.lib.scan(None if cat in {self._tr("(All)"), "(all)"} else cat)
             q = self.q_cont.get().lower()
             shown = [r for r in rows if q in r[1].lower() or q in r[3].lower()]
             for sub, key, size, owner in shown[:5000]:
                 self.tv_cont.insert("", "end", values=(sub, key, f"{size / 1024:,.0f} KB", owner))
-            self.lbl_cont.configure(text=f"{len(shown)} files" + (" (showing 5000)" if len(shown) > 5000 else ""))
+            count_text = (self._tr("{count} files (showing 5000)", count=len(shown)) if len(shown) > 5000
+                          else self._tr("{count} files", count=len(shown)))
+            self.lbl_cont.configure(text=count_text)
 
         def refresh_profiles(self):
             self.lb_prof.delete(0, "end")
             if self.lib:
                 for p, ms in self.lib.d["profiles"].items():
-                    self.lb_prof.insert("end", f"{p}  ({len(ms)} mods)")
+                    self.lb_prof.insert("end", self._tr("{profile}  ({count} mods)", profile=p, count=len(ms)))
 
         def refresh_backups(self):
             self.lb_bak.delete(0, "end")
@@ -1049,12 +1107,12 @@ def run_gui(initial_user=None):
         def selected(self):
             s = list(self.tv_mods.selection())
             if not s:
-                messagebox.showinfo("NITREWRITTEN", "Please select one or more mods from the list.")
+                messagebox.showinfo(self._tr("NITREWRITTEN"), self._tr("Please select one or more mods from the list."))
             return s
 
         def _need_lib(self):
             if not self.lib:
-                messagebox.showinfo("NITREWRITTEN", "Please select or add a game installation first.")
+                messagebox.showinfo(self._tr("NITREWRITTEN"), self._tr("Please select or add a game installation first."))
             return self.lib
 
         def do_install(self, paths):
@@ -1072,25 +1130,26 @@ def run_gui(initial_user=None):
         def install_files(self):
             if not self._need_lib():
                 return
-            ps = filedialog.askopenfilenames(title="Select Mod Files", filetypes=MOD_FILETYPES)
+            ps = filedialog.askopenfilenames(title=self._tr("Select Mod Files"),
+                                             filetypes=_localized_filetypes(MOD_FILETYPES, self.language))
             if ps:
                 self.do_install(ps)
 
         def install_with_deps_ui(self):
             if not self._need_lib():
                 return
-            path = filedialog.askopenfilename(title="Select a mod archive or module",
-                                              filetypes=MOD_FILETYPES)
+            path = filedialog.askopenfilename(title=self._tr("Select a mod archive or module"),
+                                              filetypes=_localized_filetypes(MOD_FILETYPES, self.language))
             if not path:
                 return
             self.bg(lambda: self.lib.plan_install(path), self._dependency_plan_dialog,
-                    lambda e: messagebox.showerror("Dependency Plan", str(e)))
+                    lambda e: messagebox.showerror(self._tr("Dependency Plan"), str(e)))
 
         def _dependency_plan_dialog(self, plan):
             window = tk.Toplevel(self)
-            window.title("Dependency Plan")
+            window.title(self._tr("Dependency Plan"))
             window.geometry("720x520")
-            ttk.Label(window, text="Review the plan. Nothing will be installed until you confirm.",
+            ttk.Label(window, text=self._tr("Review the plan. Nothing will be installed until you confirm."),
                       style="Secondary.TLabel").pack(anchor="w", padx=10, pady=(10, 4))
             body = ttk.Frame(window)
             body.pack(fill="both", expand=True, padx=10, pady=6)
@@ -1107,7 +1166,8 @@ def run_gui(initial_user=None):
             for key in plan["order"]:
                 item = items[key]
                 var = tk.BooleanVar(value=True)
-                label = f"{item['name']}  [{item['confidence']}]  —  {item.get('file_name') or item.get('source') or item.get('url')}"
+                confidence = self._tr(item["confidence"].title())
+                label = f"{item['name']}  [{confidence}]  —  {item.get('file_name') or item.get('source') or item.get('url')}"
                 check = ttk.Checkbutton(rows, text=label, variable=var)
                 check.pack(anchor="w", pady=2)
                 if key == plan["root"]:
@@ -1115,17 +1175,18 @@ def run_gui(initial_user=None):
                 selections[key] = var
             for item in plan["items"]:
                 if item["installed"]:
-                    ttk.Label(rows, text=f"Already installed: {item['name']}",
+                    ttk.Label(rows, text=self._tr("Already installed: {name}", name=item["name"]),
                               style="Secondary.TLabel").pack(anchor="w", pady=2)
             if not plan["order"]:
-                ttk.Label(rows, text="Nothing new needs installation.",
+                ttk.Label(rows, text=self._tr("Nothing new needs installation."),
                           style="Secondary.TLabel").pack(anchor="w", pady=4)
             if plan["unresolved"]:
-                ttk.Label(rows, text="Unresolved requirements:", foreground="#b04040").pack(anchor="w", pady=(8, 2))
+                ttk.Label(rows, text=self._tr("Unresolved requirements:"), foreground="#b04040").pack(anchor="w", pady=(8, 2))
                 for issue in plan["unresolved"]:
                     text = f"{issue['name']}: {issue['reason']}"
                     if issue["candidates"]:
-                        text += " — candidates: " + ", ".join(item["title"] for item in issue["candidates"])
+                        text += " — " + self._tr("candidates: {candidates}",
+                                                  candidates=", ".join(item["title"] for item in issue["candidates"]))
                     ttk.Label(rows, text=text, wraplength=660).pack(anchor="w", pady=1)
 
             buttons = ttk.Frame(window)
@@ -1134,17 +1195,19 @@ def run_gui(initial_user=None):
             def confirm():
                 selected = [key for key, var in selections.items() if var.get()]
                 if not selected:
-                    return messagebox.showinfo("Dependency Plan", "Select at least the root mod to install.")
+                    return messagebox.showinfo(self._tr("Dependency Plan"),
+                                               self._tr("Select at least the root mod to install."))
                 if len(selected) != len(selections) and not messagebox.askyesno(
-                        "Partial Dependency Plan", "Unchecked dependencies will not be installed. Continue?"):
+                        self._tr("Partial Dependency Plan"),
+                        self._tr("Unchecked dependencies will not be installed. Continue?")):
                     return
                 installed = self._execute_dependency_plan(plan, selected)
                 if installed is not None:
                     window.destroy()
 
-            install = ttk.Button(buttons, text="Install Selected", command=confirm)
+            install = ttk.Button(buttons, text=self._tr("Install Selected"), command=confirm)
             install.pack(side="right", padx=4)
-            ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right", padx=4)
+            ttk.Button(buttons, text=self._tr("Cancel"), command=window.destroy).pack(side="right", padx=4)
             if not plan["ready"] or not selections:
                 install.state(["disabled"])
 
@@ -1161,74 +1224,80 @@ def run_gui(initial_user=None):
         def check_updates_ui(self):
             if not self._need_lib():
                 return
-            self.update_status.configure(text="Checking Vault updates...")
+            self.update_status.configure(text=self._tr("Checking Vault updates..."))
             self.bg(lambda: check_updates(self.lib), self._updates_loaded,
                     lambda e: self._updates_failed(e))
 
         def _updates_loaded(self, updates):
             self.update_items = {item["name"]: item for item in updates}
-            status = f"{len(updates)} Vault update{'s' if len(updates) != 1 else ''}"
+            status = self._tr("{count} Vault update" if len(updates) == 1 else "{count} Vault updates",
+                              count=len(updates))
             if not updates.complete:
-                status += " (catalog incomplete)"
+                status += self._tr(" (catalog incomplete)")
             self.update_status.configure(text=status)
             self.log(status)
 
         def _updates_failed(self, error):
-            self.update_status.configure(text="Vault update check failed")
+            self.update_status.configure(text=self._tr("Vault update check failed"))
             self.log(f"Vault update check failed: {error}")
-            messagebox.showerror("Vault Updates", str(error))
+            messagebox.showerror(self._tr("Vault Updates"), str(error))
 
         def update_selected_ui(self):
             if not self._need_lib():
                 return
             selection = self.tv_mods.selection()
             if not selection:
-                return messagebox.showinfo("Update Mod", "Select an installed mod first.")
+                return messagebox.showinfo(self._tr("Update Mod"), self._tr("Select an installed mod first."))
             name = selection[0]
             update = self.update_items.get(name)
             if update is None:
                 if not self.update_items:
                     self.check_updates_ui()
-                    return messagebox.showinfo("Update Mod", "Checking for updates; click Update Selected again when complete.")
-                return messagebox.showinfo("Update Mod", f"No newer Vault version found for {name}.")
+                    return messagebox.showinfo(
+                        self._tr("Update Mod"), self._tr("Checking for updates; click Update Selected again when complete."))
+                return messagebox.showinfo(self._tr("Update Mod"), self._tr("No newer Vault version found for {name}.", name=name))
             self.bg(lambda: self.lib.update_plan(name, update), self._update_plan_ready,
-                    lambda e: messagebox.showerror("Update Mod", str(e)))
+                    lambda e: messagebox.showerror(self._tr("Update Mod"), str(e)))
 
         def _update_plan_ready(self, plan):
             if not plan["ready"]:
                 if not plan["files"]:
-                    return messagebox.showerror("Update Mod", plan["reason"])
+                    return messagebox.showerror(self._tr("Update Mod"), plan["reason"])
                 choices = "\n".join(f"{index + 1}. {file['name']}" for index, file in enumerate(plan["files"]))
-                choice = simpledialog.askinteger("Choose Update File", f"Select a direct file:\n{choices}",
+                choice = simpledialog.askinteger(self._tr("Choose Update File"),
+                                                 self._tr("Select a direct file:\n{choices}", choices=choices),
                                                  minvalue=1, maxvalue=len(plan["files"]), parent=self)
                 if choice is None:
                     return
                 file_url = plan["files"][choice - 1]["url"]
                 update = self.update_items.get(plan["name"])
                 self.bg(lambda: self.lib.update_plan(plan["name"], update, file_url),
-                        self._update_plan_ready, lambda e: messagebox.showerror("Update Mod", str(e)))
+                        self._update_plan_ready, lambda e: messagebox.showerror(self._tr("Update Mod"), str(e)))
                 return
             if not messagebox.askyesno(
-                    "Confirm Update",
-                    f"Install the newer Vault version of {plan['name']}?\n\n"
-                    "The current version and downloaded archive will be retained in .nwnmods/trash/."):
+                    self._tr("Confirm Update"),
+                    self._tr("Install the newer Vault version of {name}?\n\n"
+                             "The current version and downloaded archive will be retained in .nwnmods/trash/.",
+                             name=plan["name"])):
                 return
             result = self.guard(lambda: self.lib.execute_update(
                 plan["name"], plan, lowercase=self.v_lower.get(), on_conflict=self.ask_conflict))
             if result is None:
                 return
-            self.log(f"Updated {result['name']}; previous version retained in {result['backup_dir']}.")
+            self.log(self._tr("Updated {name}; previous version retained in {path}.",
+                              name=result["name"], path=result["backup_dir"]))
             self.update_items.pop(result["name"], None)
             count = len(self.update_items)
-            self.update_status.configure(text=f"{count} Vault update{'s' if count != 1 else ''}")
+            self.update_status.configure(text=self._tr("{count} Vault update" if count == 1 else "{count} Vault updates",
+                                                       count=count))
             self.refresh_all()
 
         def inspect_module_ui(self):
             if not self._need_lib():
                 return
             path = filedialog.askopenfilename(
-                title="Inspect NWN module",
-                filetypes=[("NWN Modules", "*.mod"), ("All files", "*.*")])
+                title=self._tr("Inspect NWN module"),
+                filetypes=_localized_filetypes([("NWN Modules", "*.mod"), ("All files", "*.*")], self.language))
             if not path:
                 return
             info = self.guard(inspect_module, path)
@@ -1237,22 +1306,23 @@ def run_gui(initial_user=None):
             requirements = self.guard(module_requirements, info, self.lib.user, self.lib._aliases())
             if requirements is None:
                 return
-            lines = [f"Module: {info['name']}", "", "Module requirements"]
+            lines = [self._tr("Module: {name}", name=info["name"]), "", self._tr("Module requirements")]
             if requirements:
                 for requirement in requirements:
-                    status = "INSTALLED" if requirement["installed"] else "MISSING"
+                    status = self._tr("INSTALLED" if requirement["installed"] else "MISSING")
                     lines.append(f"{requirement['kind']} {requirement['name']}: {status}")
             else:
-                lines.append("No haks or custom TLK required.")
-            self._text_window("Module Inspector", "\n".join(lines))
+                lines.append(self._tr("No haks or custom TLK required."))
+            self._text_window(self._tr("Module Inspector"), "\n".join(lines))
             self.log(f"Inspected module: {info['name']}")
 
         def hak_conflicts_ui(self):
             if not self._need_lib():
                 return
             paths = filedialog.askopenfilenames(
-                title="Select a module or HAK files",
-                filetypes=[("NWN Modules and HAKs", "*.mod *.hak"), ("All files", "*.*")])
+                title=self._tr("Select a module or HAK files"),
+                filetypes=_localized_filetypes([("NWN Modules and HAKs", "*.mod *.hak"),
+                                                ("All files", "*.*")], self.language))
             if not paths:
                 return
             items = paths[0] if len(paths) == 1 and Path(paths[0]).suffix.casefold() == ".mod" else paths
@@ -1262,9 +1332,9 @@ def run_gui(initial_user=None):
 
         def _hak_conflicts_window(self, result):
             window = tk.Toplevel(self)
-            window.title("HAK Resource Conflicts")
+            window.title(self._tr("HAK Resource Conflicts"))
             window.geometry("1100x580")
-            ttk.Label(window, text="The first listed hak wins when resources are duplicated.",
+            ttk.Label(window, text=self._tr("The first listed hak wins when resources are duplicated."),
                       style="Secondary.TLabel").pack(anchor="w", padx=8, pady=6)
             panes = ttk.Panedwindow(window, orient="horizontal")
             panes.pack(fill="both", expand=True, padx=6, pady=6)
@@ -1272,37 +1342,37 @@ def run_gui(initial_user=None):
             details_frame = ttk.Frame(panes)
             panes.add(summary_frame, weight=1)
             panes.add(details_frame, weight=2)
-            ttk.Label(summary_frame, text="HAK summary").pack(anchor="w")
+            ttk.Label(summary_frame, text=self._tr("HAK summary")).pack(anchor="w")
             summary_cols = ("hak", "resources", "won", "shadowed")
             summary = self._tree(summary_frame, summary_cols, (170, 80, 75, 85))
             for column, title in zip(summary_cols, ("HAK", "Resources", "Won", "Shadowed")):
-                summary.heading(column, text=title, command=lambda c=column: _sort_treeview(summary, c))
+                summary.heading(column, text=self._tr(title), command=lambda c=column: _sort_treeview(summary, c))
             for hak in result["haks"]:
                 summary.insert("", "end", values=(hak["name"], hak["resources"],
                                                     hak["conflicts_won"], hak["conflicts_lost"]))
 
-            ttk.Label(details_frame, text="Duplicate resources").pack(anchor="w")
+            ttk.Label(details_frame, text=self._tr("Duplicate resources")).pack(anchor="w")
             detail_cols = ("resref", "restype", "winner", "shadowed")
             details = self._tree(details_frame, detail_cols, (180, 80, 150, 260))
             for column, title in zip(detail_cols, ("ResRef", "Type", "Winner", "Shadowed by")):
-                details.heading(column, text=title, command=lambda c=column: _sort_treeview(details, c))
+                details.heading(column, text=self._tr(title), command=lambda c=column: _sort_treeview(details, c))
             for conflict in result["conflicts"]:
                 details.insert("", "end", values=(conflict["resref"], conflict["restype"],
                                                     conflict["winner"], ", ".join(conflict["shadowed"])))
             if not result["conflicts"]:
-                ttk.Label(details_frame, text="No duplicated resources found.",
+                ttk.Label(details_frame, text=self._tr("No duplicated resources found."),
                           style="Secondary.TLabel").pack(anchor="w", pady=5)
 
         def install_dir(self):
             if self._need_lib():
-                d = filedialog.askdirectory(title="Select Unpacked Mod Folder")
+                d = filedialog.askdirectory(title=self._tr("Select Unpacked Mod Folder"))
                 if d:
                     self.do_install([d])
 
         def install_url(self):
             if not self._need_lib():
                 return
-            url = simpledialog.askstring("Install from URL", "Direct download link:")
+            url = simpledialog.askstring(self._tr("Install from URL"), self._tr("Direct download link:"))
             if not url:
                 return
             self.log(f"Downloading {url} ...")
@@ -1314,7 +1384,7 @@ def run_gui(initial_user=None):
                     self.after(0, lambda: (self.do_install([f]), shutil.rmtree(tmp, ignore_errors=True)))
                 except Exception as e:  # noqa: BLE001
                     self.after(0, lambda err=e: (self.log(f"\u2718 Download failed: {err}"),
-                                                 messagebox.showerror("Download Failed", str(err))))
+                                                 messagebox.showerror(self._tr("Download Failed"), str(err))))
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -1332,7 +1402,8 @@ def run_gui(initial_user=None):
         
         def remove(self):
             s = self.selected()
-            if s and messagebox.askyesno("Uninstall", f"Uninstall {len(s)} mod(s)?"):
+            if s and messagebox.askyesno(self._tr("Uninstall"),
+                                         self._tr("Uninstall {count} mod(s)?", count=len(s))):
                 for n in s:
                     if guard_success(self.guard, self.lib.remove, n):
                         self.log(f"Uninstalled: {n}")
@@ -1343,7 +1414,7 @@ def run_gui(initial_user=None):
             bg = "#1e1e1e" if dark else "#ffffff"
             fg = "#e0e0e0" if dark else "#000000"
             w = tk.Toplevel(self)
-            w.title(title)
+            w.title(self._tr(title))
             w.geometry("720x460")
             w.configure(background=bg)
             try:
@@ -1369,7 +1440,7 @@ def run_gui(initial_user=None):
             header = "#4DA3FF" if dark else "#1a73e8"
             secondary = "#9D9D9D" if dark else "#666666"
             w = tk.Toplevel(self)
-            w.title("About NITREWRITTEN")
+            w.title(self._tr("About NITREWRITTEN"))
             w.geometry("620x520")
             w.configure(background=bg)
             try:
@@ -1388,25 +1459,25 @@ def run_gui(initial_user=None):
             t.tag_configure("link", foreground=header, underline=True, font=("Segoe UI", 10))
             t.tag_configure("legal", foreground=secondary, font=("Segoe UI", 9), spacing1=12)
 
-            t.insert("end", f"NITREWRITTEN {VERSION}\n", "title")
-            t.insert("end", f"Made by {AUTHOR}\n\n", "author")
-            t.insert("end", "Repository: ", "author")
+            t.insert("end", self._tr("NITREWRITTEN {version}\n", version=VERSION), "title")
+            t.insert("end", self._tr("Made by {author}\n\n", author=AUTHOR), "author")
+            t.insert("end", self._tr("Repository: "), "author")
             t.insert("end", REPO_URL + "\n", "link")
-            t.insert("end", "Third-party credits\n", "section")
-            t.insert("end",
-                     "- 7-Zip: archive extraction (LGPL). https://www.7-zip.org/\n"
-                     "  Full license text: THIRD_PARTY_LICENSES (from resources/tools/License.txt).\n"
-                     "- unRAR: optional .rar extraction via the unrar command-line tool (not bundled).\n"
-                     "- FFmpeg: optional BIK to WBM conversion (not bundled; install separately).\n"
-                     "- Neverwinter Vault: project catalog and images source. https://neverwintervault.org/\n"
-                     "- NIT (Neverwinter Nights Mod Installer Tool) by Surazal: the original tool\n"
-                     "  that inspired this project.\n")
+            t.insert("end", self._tr("Third-party credits\n"), "section")
+            t.insert("end", self._tr(
+                "- 7-Zip: archive extraction (LGPL). https://www.7-zip.org/\n"
+                "  Full license text: THIRD_PARTY_LICENSES (from resources/tools/License.txt).\n"
+                "- unRAR: optional .rar extraction via the unrar command-line tool (not bundled).\n"
+                "- FFmpeg: optional BIK to WBM conversion (not bundled; install separately).\n"
+                "- Neverwinter Vault: project catalog and images source. https://neverwintervault.org/\n"
+                "- NIT (Neverwinter Nights Mod Installer Tool) by Surazal: the original tool\n"
+                "  that inspired this project.\n"))
             t.insert("end",
                      "https://neverwintervault.org/project/nwn1/other/tool/"
                      "neverwinter-nights-mod-installer-tool-nit\n", "link")
-            t.insert("end",
-                     "\nNeverwinter Nights is a trademark of Wizards of the Coast. This project is "
-                     "not affiliated with Beamdog, Bioware or Wizards of the Coast.\n", "legal")
+            t.insert("end", self._tr(
+                "\nNeverwinter Nights is a trademark of Wizards of the Coast. This project is not affiliated with Beamdog, Bioware or Wizards of the Coast.\n"),
+                "legal")
             t.configure(state="disabled")
             sb = ttk.Scrollbar(w, orient="vertical", command=t.yview)
             t.configure(yscrollcommand=sb.set)
@@ -1436,14 +1507,15 @@ def run_gui(initial_user=None):
                 lines = []
                 req = m.get("requires") or []
                 if req:
-                    lines.append("Requires: " + ", ".join(req))
+                    lines.append(self._tr("Requires: ") + ", ".join(req))
                 if m.get("notes"):
-                    lines.append("Notes: " + m["notes"])
+                    lines.append(self._tr("Notes: ") + m["notes"])
                 if m.get("rating"):
-                    lines.append("Rating: " + str(m["rating"]))
+                    lines.append(self._tr("Rating: ") + str(m["rating"]))
                 lines.append("")
                 lines += m["files"]
-                self._text_window(f"{n} - {len(m['files'])} files", "\n".join(lines))
+                self._text_window(self._tr("{name} - {count} files", name=n, count=len(m["files"])),
+                                  "\n".join(lines))
 
         def show_conflicts(self):
             if not self._need_lib():
@@ -1453,22 +1525,23 @@ def run_gui(initial_user=None):
             for n in sorted(grouped):
                 for other in sorted(grouped[n]):
                     files = grouped[n][other]
-                    lines.append(f"{n} <-> {other} ({len(files)} shared files)")
+                    lines.append(self._tr("{a} <-> {b} ({count} shared files)", a=n, b=other, count=len(files)))
                     lines += [f"    {f}" for f in files]
             txt = "\n".join(lines)
-            self._text_window("Mod Conflicts", txt or "No conflicts between active mods.")
+            self._text_window(self._tr("Mod Conflicts"), txt or self._tr("No conflicts between active mods."))
 
         def do_cleanup(self):
             if not self._need_lib(): return
             preview = self.lib.cleanup_preview()
             if not preview:
-                messagebox.showinfo("Clean Up", "No unmanaged files to remove (saves and characters are protected).")
+                messagebox.showinfo(self._tr("Clean Up"), self._tr("No unmanaged files to remove (saves and characters are protected)."))
                 return
             sample = "\n".join(f"  {p}  ({s} bytes)" for p, s in preview[:20])
             more = f"\n  ... and {len(preview) - 20} more" if len(preview) > 20 else ""
-            if not messagebox.askyesno("Clean Up Preview",
-                                       f"The following {len(preview)} unmanaged file(s) will be moved to a recovery folder "
-                                       f"(saves and characters are never touched):\n\n{sample}{more}\n\nContinue?"):
+            if not messagebox.askyesno(self._tr("Clean Up Preview"),
+                                       self._tr("The following {count} unmanaged file(s) will be moved to a recovery folder "
+                                                "(saves and characters are never touched):\n\n{sample}{more}\n\nContinue?",
+                                                count=len(preview), sample=sample, more=more)):
                 return
             res = self.guard(self.lib.cleanup)
             if isinstance(res, dict):
@@ -1480,12 +1553,14 @@ def run_gui(initial_user=None):
                 return
             files = self.lib.find_bik_without_wbm()
             if not files:
-                messagebox.showinfo("BIK Conversion", "No .bik files without .wbm found.")
+                messagebox.showinfo(self._tr("BIK Conversion"), self._tr("No .bik files without .wbm found."))
                 return
             if not self.lib.ffmpeg_available():
-                messagebox.showerror("BIK Conversion", "FFmpeg not found. Install FFmpeg or set ffmpeg_path in config.")
+                messagebox.showerror(self._tr("BIK Conversion"),
+                                     self._tr("FFmpeg not found. Install FFmpeg or set ffmpeg_path in config."))
                 return
-            if not messagebox.askyesno("BIK Conversion", f"Convert {len(files)} .bik file(s) to .wbm?"):
+            if not messagebox.askyesno(self._tr("BIK Conversion"),
+                                       self._tr("Convert {count} .bik file(s) to .wbm?", count=len(files))):
                 return
             conv = self.guard(self.lib.convert_bik, files)
             if conv:
@@ -1505,7 +1580,7 @@ def run_gui(initial_user=None):
 
         def _net_err(self, e):
             self.vault_busy = False
-            self.v_lbl.configure(text="Network error")
+            self.v_lbl.configure(text=self._tr("Network error"))
             self.log(f"\u2718 {e}")
 
         def _tab_changed(self, _e=None):
@@ -1516,20 +1591,24 @@ def run_gui(initial_user=None):
             p = self.tab_vault
             top = ttk.Frame(p)
             top.pack(fill="x", pady=(0, 4))
-            self.v_game = tk.StringVar(value="NWN:EE")
-            g = ttk.Combobox(top, state="readonly", width=10, values=list(VAULT_GAMES), textvariable=self.v_game)
+            self.vault_game_labels = {self._tr("NWN:EE"): "NWN:EE", self._tr("NWN 1"): "NWN 1",
+                                      self._tr("All"): "All"}
+            self.v_game = tk.StringVar(value=self._tr("NWN:EE"))
+            g = ttk.Combobox(top, state="readonly", width=10, values=list(self.vault_game_labels),
+                             textvariable=self.v_game)
             g.pack(side="left")
             g.bind("<<ComboboxSelected>>", lambda e: self.vault_load())
-            self.v_cat = ttk.Combobox(top, state="readonly", width=20, values=["(All)"])
-            self.v_cat.set("(All)")
+            self.vault_category_values = {self._tr("(All)"): None}
+            self.v_cat = ttk.Combobox(top, state="readonly", width=20, values=list(self.vault_category_values))
+            self.v_cat.set(self._tr("(All)"))
             self.v_cat.pack(side="left", padx=5)
             self.v_cat.bind("<<ComboboxSelected>>", lambda e: self.vault_filter())
 
             self.v_q = tk.StringVar()
-            ttk.Label(top, text="Search: ", style="Secondary.TLabel").pack(side="left", padx=(5, 0))
+            ttk.Label(top, text=self._tr("Search: "), style="Secondary.TLabel").pack(side="left", padx=(5, 0))
             ttk.Entry(top, textvariable=self.v_q).pack(side="left", fill="x", expand=True, padx=5)
             self.v_q.trace_add("write", lambda *a: self.vault_filter())
-            ttk.Button(top, text="Refresh", command=lambda: self.vault_load(True)).pack(side="left", padx=2)
+            ttk.Button(top, text=self._tr("Refresh"), command=lambda: self.vault_load(True)).pack(side="left", padx=2)
             self.v_lbl = ttk.Label(top, foreground="#4DA3FF", font=("Segoe UI", 9, "bold"))
             self.v_lbl.pack(side="left", padx=10)
 
@@ -1542,7 +1621,7 @@ def run_gui(initial_user=None):
             cols = ("name", "category", "author", "posted", "votes")
             self.tv_vault = self._tree(left, cols, (330, 110, 130, 90, 60))
             for c in cols:
-                self.tv_vault.heading(c, text=c.title(), command=lambda c=c: self.vault_sort_by(c))
+                self.tv_vault.heading(c, text=self._tr(c.title()), command=lambda c=c: self.vault_sort_by(c))
             self.tv_vault.bind("<<TreeviewSelect>>", self.vault_select)
 
             right = ttk.Frame(paned, padding=6)
@@ -1554,29 +1633,33 @@ def run_gui(initial_user=None):
             self.v_img.pack(fill="x", pady=(0, 6))
             self.v_det = tk.Text(right, height=8, wrap="word", state="disabled")
             self.v_det.pack(fill="both", expand=True)
-            ttk.Label(right, text="Files:").pack(anchor="w", pady=(6, 0))
+            ttk.Label(right, text=self._tr("Files:")).pack(anchor="w", pady=(6, 0))
             self.lb_vfiles = tk.Listbox(right, height=4, exportselection=False, font=("Segoe UI", 9))
             self.lb_vfiles.pack(fill="x")
-            ttk.Button(right, text="Download & Install", command=self.vault_install).pack(fill="x", pady=(6, 2))
-            ttk.Button(right, text="Open Page", command=lambda: self.vault_sel and webbrowser.open(self.vault_sel["url"])).pack(fill="x")
+            ttk.Button(right, text=self._tr("Download & Install"), command=self.vault_install).pack(fill="x", pady=(6, 2))
+            ttk.Button(right, text=self._tr("Open Page"), command=lambda: self.vault_sel and webbrowser.open(self.vault_sel["url"])).pack(fill="x")
 
         def vault_load(self, force=False):
             if self.vault_busy:
                 return
             self.vault_busy = True
-            self.v_lbl.configure(text="Loading page 1...")
-            game = VAULT_GAMES[self.v_game.get()]
+            self.v_lbl.configure(text=self._tr("Loading page 1..."))
+            game_label = self.vault_game_labels.get(self.v_game.get(), "NWN:EE")
+            game = VAULT_GAMES[game_label]
 
             def progress(page):
-                self.after(0, lambda page=page: self.v_lbl.configure(text=f"Loading page {page}..."))
+                self.after(0, lambda page=page: self.v_lbl.configure(text=self._tr("Loading page {page}...", page=page)))
 
             def ok(result):
                 self.vault_busy = False
                 self.vault_items = result
                 self.vault_incomplete = not result.complete
-                self.v_cat.configure(values=["(All)"] + sorted({i["cat"] for i in result if i["cat"]}))
-                self.v_cat.set("(All)")
-                self.log(f"Vault: {len(result)} projects ({self.v_game.get()})")
+                categories = sorted({i["cat"] for i in result if i["cat"]})
+                self.vault_category_values = {self._tr("(All)"): None}
+                self.vault_category_values.update({category: category for category in categories})
+                self.v_cat.configure(values=list(self.vault_category_values))
+                self.v_cat.set(self._tr("(All)"))
+                self.log(f"Vault: {len(result)} projects ({game_label})")
                 if self.vault_incomplete:
                     self.log(f"Vault catalog incomplete: {result.reason or 'Refresh to retry.'}")
                 self.vault_filter()
@@ -1592,9 +1675,9 @@ def run_gui(initial_user=None):
             keys = {"name": "title", "category": "cat", "author": "author", "posted": "posted", "votes": "votes"}
             col, desc = self.vault_sort
             k = keys.get(col, col)
-            cat, q = self.v_cat.get(), self.v_q.get().lower().strip()
+            cat, q = self.vault_category_values.get(self.v_cat.get()), self.v_q.get().lower().strip()
             rows = [i for i in self.vault_items
-                    if (cat in ("", "(All)") or i["cat"] == cat)
+                    if (cat is None or i["cat"] == cat)
                     and (not q or q in f'{i["title"]} {i["author"]} {i["desc"]} {i["cat"]}'.lower())]
             rows.sort(key=lambda i: i[k].lower() if isinstance(i[k], str) else i[k], reverse=desc)
             self.vault_shown = rows[:3000]
@@ -1602,9 +1685,9 @@ def run_gui(initial_user=None):
             for n, i in enumerate(self.vault_shown):
                 self.tv_vault.insert("", "end", iid=str(n),
                                      values=(i["title"], i["cat"], i["author"], i["posted"], i["votes"]))
-            status = f"{len(rows)} results" if self.vault_items or self.vault_incomplete else ""
+            status = self._tr("{count} results", count=len(rows)) if self.vault_items or self.vault_incomplete else ""
             if self.vault_incomplete:
-                status += " — catalog incomplete; Refresh to retry"
+                status += self._tr(" — catalog incomplete; Refresh to retry")
             self.v_lbl.configure(text=status)
 
         def _vtext(self, txt):
@@ -1621,7 +1704,8 @@ def run_gui(initial_user=None):
             self.vault_sel = it
             self.lb_vfiles.delete(0, "end")
             self.v_img.configure(image="", text="")
-            self._vtext(f'{it["title"]}\n{it["author"]} \u00b7 {it["cat"]} \u00b7 {it["posted"]}\n\n{it["desc"]}\n\nLoading details...')
+            self._vtext(f'{it["title"]}\n{it["author"]} \u00b7 {it["cat"]} \u00b7 {it["posted"]}\n\n'
+                        f'{it["desc"]}\n\n{self._tr("Loading details...")}')
             if it["url"] in self.vault_info:
                 return self._vault_details(it, self.vault_info[it["url"]])
             
@@ -1631,15 +1715,16 @@ def run_gui(initial_user=None):
                     self._vault_details(it, info)
             
             self.bg(lambda: vault_project_info(it["url"]), lambda i: ok(i),
-                    lambda e: (self._vtext(f'{it["title"]}\n\n{it["desc"]}\n\n(Could not load details: {e})')))
+                    lambda e: self._vtext(f'{it["title"]}\n\n{it["desc"]}\n\n'
+                                          f'({self._tr("Could not load details: {error}", error=e)})'))
 
         def _vault_details(self, it, info):
             lines = [info["title"] or it["title"], ""]
             fields = _vault_fields_with_author(info["fields"], it)
-            lines += [f"{k}: {v}" for k, v in fields.items()]
+            lines += [f"{self._tr(k)}: {v}" for k, v in fields.items()]
             lines += ["", info["desc"] or it["desc"]]
             if not info["files"]:
-                lines += ["", "(No direct download link available. Use 'Open Page'.)"]
+                lines += ["", self._tr("(No direct download link available. Use 'Open Page'.)")]
             self._vtext("\n".join(lines))
             self.lb_vfiles.delete(0, "end")
             for f in info["files"]:
@@ -1673,9 +1758,10 @@ def run_gui(initial_user=None):
             it = self.vault_sel
             info = self.vault_info.get(it["url"]) if it else None
             if not it:
-                return messagebox.showinfo("Vault", "Select a mod from the list.")
+                return messagebox.showinfo(self._tr("Vault"), self._tr("Select a mod from the list."))
             if not info or not info["files"]:
-                return messagebox.showinfo("Vault", "This project has no direct download. Use 'Open Page'.")
+                return messagebox.showinfo(self._tr("Vault"),
+                                           self._tr("This project has no direct download. Use 'Open Page'."))
             sel = self.lb_vfiles.curselection()
             f = info["files"][sel[0] if sel else 0]
             name = re.sub(r'[\\/:*?"<>|]+', "-", info["title"] or it["title"]).strip()[:80]
@@ -1683,7 +1769,7 @@ def run_gui(initial_user=None):
                                                   root_file_url=f["url"], root_file_name=f["name"],
                                                   project_details=info),
                     self._dependency_plan_dialog,
-                    lambda e: messagebox.showerror("Dependency Plan", str(e)))
+                    lambda e: messagebox.showerror(self._tr("Dependency Plan"), str(e)))
 
         # ---- perfiles y copias
         def prof_name(self):
@@ -1692,7 +1778,7 @@ def run_gui(initial_user=None):
 
         def prof_save(self):
             if self._need_lib():
-                n = simpledialog.askstring("Profile", "Profile name:")
+                n = simpledialog.askstring(self._tr("Profile"), self._tr("Profile name:"))
                 if n:
                     if guard_success(self.guard, self.lib.save_profile, n):
                         self.log(f"Profile saved: {n}")
@@ -1704,7 +1790,7 @@ def run_gui(initial_user=None):
                 err = self.guard(apply_profile_safe, self.lib, n, self.ask_conflict)
                 if err:
                     self.log(f"\u2718 {err}")
-                    messagebox.showerror("NWN Mod Manager", err)
+                    messagebox.showerror(self._tr("NWN Mod Manager"), err)
                     self.refresh_profiles()
                     return
                 self.log(f"Profile applied: {n}")
@@ -1726,48 +1812,55 @@ def run_gui(initial_user=None):
         
         def bak_restore(self):
             s = self.lb_bak.curselection()
-            if s and messagebox.askyesno("Restore", "This will overwrite existing saves with the same name. Continue?"):
+            if s and messagebox.askyesno(self._tr("Restore"),
+                                         self._tr("This will overwrite existing saves with the same name. Continue?")):
                 self.guard(self.lib.restore, self.lib.base / "backups" / self.lb_bak.get(s[0]))
                 self.log("\u2714 Backup restored")
 
     cfg = load_cfg()
     if cfg.get("basic_mode"):
         # Minimal launcher window
+        language = normalize_language(cfg.get("language", "en"))
+
+        def tr(value, **values):
+            return translate(value, language, **values)
         root = tk.Tk()
         _show_splash(root, cfg)
-        root.title("NitRewritten - Basic")
+        root.title(tr("NitRewritten - Basic"))
         root.geometry("320x230")
-        ttk.Label(root, text="NitRewritten", font=("Segoe UI", 14, "bold")).pack(pady=10)
+        ttk.Label(root, text=tr("NitRewritten"), font=("Segoe UI", 14, "bold")).pack(pady=10)
         frm = ttk.Frame(root, padding=10)
         frm.pack(fill="both", expand=True)
 
         def basic_install_ui():
-            ps = filedialog.askopenfilenames(parent=root, title="Select Mod Files", filetypes=MOD_FILETYPES)
+            ps = filedialog.askopenfilenames(parent=root, title=tr("Select Mod Files"),
+                                             filetypes=_localized_filetypes(MOD_FILETYPES, language))
             if not ps:
                 return
             try:
                 results = basic_install(ps, cfg)
             except Err as e:
-                messagebox.showerror("Install mod", str(e), parent=root)
+                messagebox.showerror(tr("Install mod"), str(e), parent=root)
                 return
             ok = [f"\u2714 {n}" for _p, n, err, _sk in results if not err]
             bad = [f"\u2718 {Path(p).name}: {err}" for p, _n, err, _sk in results if err]
             skipped = [f for _p, _n, _err, sk in results for f in sk]
             msg = "\n".join(ok + bad + ([""] + skipped_report(skipped) if skipped else []))
-            (messagebox.showwarning if bad else messagebox.showinfo)("Install mod", msg, parent=root)
+            (messagebox.showwarning if bad else messagebox.showinfo)(tr("Install mod"), msg, parent=root)
 
         def basic_launch_ui():
             try:
                 launch_preferred(cfg)
             except Err as e:
-                messagebox.showerror("Launch Game", str(e), parent=root)
+                messagebox.showerror(tr("Launch Game"), str(e), parent=root)
             except Exception as e:  # noqa: BLE001
-                messagebox.showerror("Launch Game", f"Could not launch the game: {e}", parent=root)
+                messagebox.showerror(tr("Launch Game"), tr("Could not launch the game: {error}", error=e), parent=root)
 
-        ttk.Button(frm, text="Install mod...", command=basic_install_ui).pack(fill="x", pady=4)
-        ttk.Button(frm, text="Launch Game", command=basic_launch_ui).pack(fill="x", pady=4)
-        ttk.Button(frm, text="Exit", command=root.destroy).pack(fill="x", pady=4)
-        ttk.Button(frm, text="Advanced >>", command=lambda: (save_cfg({**load_cfg(), "basic_mode": False}), root.destroy(), run_gui(None))).pack(fill="x", pady=4)
+        ttk.Button(frm, text=tr("Install mod..."), command=basic_install_ui).pack(fill="x", pady=4)
+        ttk.Button(frm, text=tr("Launch Game"), command=basic_launch_ui).pack(fill="x", pady=4)
+        ttk.Button(frm, text=tr("Exit"), command=root.destroy).pack(fill="x", pady=4)
+        ttk.Button(frm, text=tr("Advanced >>"), command=lambda: (
+            save_cfg({**load_cfg(), "basic_mode": False}), root.destroy(), run_gui(None))).pack(fill="x", pady=4)
         root.mainloop()
     else:
         try:
