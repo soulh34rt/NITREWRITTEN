@@ -14,7 +14,7 @@ Built with a focus on simplicity and reliability, it keeps your game clean while
 1. **Streamlined Installation**: Drop any archive (.zip, .7z, .rar, .tar.gz) or individual game file (.hak, .tlk, .mod) and let the manager handle the directory structure automatically. 7-Zip is bundled — no external tools needed.
 2. **Neverwinter Vault Integration**: Browse, search, and download thousands of projects directly within the app, complete with images and detailed descriptions.
 3. **Advanced Conflict Engine**: Identify overlapping files between different mods to prevent game instability and ensure the correct content loads.
-4. **Safe Clean Up**: Preview and move unmanaged files to a recovery folder (`.nwnmods/trash/`). Nothing is ever deleted without confirmation. Saves and characters are protected by default.
+4. **Safe Clean Up**: Preview and move unmanaged files to a recovery folder (`.nwnmods/trash/`). Files are moved to trash rather than permanently deleted. Saves and characters are protected by default.
 5. **Dark Mode & Modern UI**: A clean, responsive interface with full support for Dark Mode.
 6. **Robust Backup System**: One-click character and save-game backups.
 7. **Multi-Platform Native Performance**: Native Linux support (AppImage) plus Windows executable.
@@ -51,6 +51,8 @@ Built with a focus on simplicity and reliability, it keeps your game clean while
 1. Download `NITREWRITTEN.exe` from the [Releases](https://github.com/soulh34rt/NITREWRITTEN/releases) page.
 2. Run the executable. No installation required.
 
+The `.exe` is not signed, so Windows SmartScreen may show a warning. Choose **More info → Run anyway** to continue. SHA-256 digests for release assets can be verified on each release page.
+
 ---
 
 ## 3. DEVELOPER SETUP (Source Code)
@@ -58,11 +60,16 @@ Built with a focus on simplicity and reliability, it keeps your game clean while
 If you prefer to run from source or contribute:
 
 1. Clone the repository.
-2. Install dependencies:
+2. On Linux, install `python3-tk` first (for Debian/Ubuntu: `sudo apt install python3-tk`). Install development dependencies:
    ```bash
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
    ```
-3. Launch the application:
+3. Run the tests and linter:
+   ```bash
+   python -m pytest -q
+   ruff check .
+   ```
+4. Launch the application:
    ```bash
    python nwnmods.py
    ```
@@ -113,7 +120,7 @@ Use `--help` on any command for details.
 
 ## 5. CONTRIBUTING
 
-Contributions are welcome! If you find a bug or have a feature request, please open an issue or submit a pull request.
+Contributions are welcome! If you find a bug or have a feature request, please open an issue or submit a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [License](#license).
 
 ---
 
