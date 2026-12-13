@@ -18,6 +18,8 @@ Built with a focus on simplicity and reliability, it keeps your game clean while
 5. **Dark Mode & Modern UI**: A clean, responsive interface with full support for Dark Mode.
 6. **Robust Backup System**: One-click character and save-game backups.
 7. **Multi-Platform Native Performance**: Native Linux support (AppImage) plus Windows executable.
+8. **Module Inspector**: Read MOD/HAK/ERF resources and inspect module metadata, required haks and custom TLK.
+9. **HAK Conflict Analysis**: Find duplicate resources and see which hak has priority.
 
 ### Additional features
 
@@ -37,6 +39,10 @@ Built with a focus on simplicity and reliability, it keeps your game clean while
 - **Game start screen**: change the NWN:EE main menu background (`gui_pre_bknd3`) from Settings; the previous image is always kept in `.nwnmods/trash/`.
 - **App splash screen**: optional image shown while the app starts (configure it in Settings or with the `splash` command).
 - **Basic mode**: a minimal Install / Play / Quit launcher (switch to Advanced anytime).
+- **Dependency planning**: preview `requires`, missing module content and Vault-linked requirements before installing; explicit confirmation is required to execute.
+- **Vault updates**: compare installed Vault projects with their `Updated` dates and reinstall only after confirmation, keeping the previous version in trash.
+- **Shareable mod packs**: export/import Vault URLs, versions, and group/profile order as JSON without binaries or local paths.
+- **Languages**: choose English or Spanish in Settings; English is the default.
 
 ---
 
@@ -93,7 +99,7 @@ If you prefer to run from source or contribute:
 ### Architecture
 
 The application logic lives entirely in the `nwnmods` package (`config`, `detection`,
-`files`, `vault`, `library`, `gui`, `cli`). `nwnmods.py` is a thin entry-point
+`files`, `erf`, `vault`, `library`, `dependencies`, `updates`, `packs`, `texts`, `gui`, `cli`). `nwnmods.py` is a thin entry-point
 wrapper that calls `nwnmods.cli.main`; `python -m nwnmods` works the same way.
 The migration from the original monolith is complete; see
 `docs/MODULE_SPLIT.md` for the module breakdown.
