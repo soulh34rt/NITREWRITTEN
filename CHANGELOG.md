@@ -2,6 +2,14 @@
 
 All notable changes to NITREWRITTEN are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.2] - Unreleased
+
+### Changed
+
+- Vault: no se guarda en caché un catálogo incompleto; se muestra progreso y aviso.
+- Vault: el detalle usa el autor del catálogo cuando el valor parseado falta.
+- Application version updated to 1.0.2.
+
 ## [1.0.1] - Unreleased
 
 ### Added

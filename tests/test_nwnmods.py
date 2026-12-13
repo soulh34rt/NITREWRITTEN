@@ -815,7 +815,7 @@ def test_cli_about_and_version(tmp_path):
     env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
     env["HOME"] = str(tmp_path / "home")
 
-    assert nwnmods.VERSION == "1.0.1"
+    assert nwnmods.VERSION == "1.0.2"
     for cmd in ([sys.executable, str(root / "nwnmods.py"), "--version"],
                 [sys.executable, "-m", "nwnmods", "--version"]):
         r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, env=env)
