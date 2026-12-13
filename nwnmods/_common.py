@@ -4,9 +4,9 @@ import platform
 SYS = platform.system()  # Windows / Linux / Darwin
 APP = "nwnmods"
 STEAM_APPID_EE = "704450"
-UA = "nwnmods/1.0.2 (personal mod manager)"
+UA = "nwnmods/1.1.0 (personal mod manager)"
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 REPO_URL = "https://github.com/soulh34rt/NITREWRITTEN"
 AUTHOR = "ada_dev"
 
