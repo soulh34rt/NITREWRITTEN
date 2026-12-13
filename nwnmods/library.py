@@ -6,6 +6,7 @@ import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from ._common import Err, group_conflicts
 from .files import CONTENT_DIRS, _inside, extract, map_path
@@ -41,6 +42,20 @@ class Library:
         tmp = self.mf.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.d, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.mf)
+
+    def _new_trash_root(self, prefix):
+        safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "-", str(prefix))[:80].strip(".-") or "recovery"
+        root = self.base / "trash"
+        root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        for suffix in range(100):
+            candidate = root / f"{safe_prefix}-{stamp}-{suffix}"
+            try:
+                candidate.mkdir()
+                return candidate
+            except FileExistsError:
+                continue
+        raise Err("Could not create a unique recovery folder in .nwnmods/trash/.")
 
     def owners(self) -> dict:
         return {f: n for n, m in self.mods.items() if m["enabled"] for f in m["files"]}
@@ -162,7 +177,8 @@ class Library:
         return [(r.as_posix(), owners.get(r.as_posix()) or "(existing file)")
                 for _, r in items if (self.user / r).exists()]
 
-    def install(self, archive, name=None, lowercase=True, on_conflict=None, source=None) -> str:
+    def install(self, archive, name=None, lowercase=True, on_conflict=None, source=None, vault_url=None,
+                requires=None, author="", version="") -> str:
         archive = Path(archive)
         self.last_skipped = []
         if not archive.exists():
@@ -171,6 +187,30 @@ class Library:
             name = archive.name if archive.is_dir() else re.sub(r"\.(tar\.\w+|\w+)$", "", archive.name)
         if name in self.mods:
             raise Err(f"'{name}' is already installed.")
+        if requires is None:
+            requires = []
+        if not isinstance(requires, (list, tuple)) or len(requires) > 128:
+            raise Err("Invalid or oversized mod dependency list.")
+        if any(not isinstance(required, str) or not required or len(required) > 80 for required in requires):
+            raise Err("Invalid mod dependency name.")
+        vault_url = vault_url or ""
+        if vault_url:
+            from .vault import validate_vault_url
+            vault_url = validate_vault_url(vault_url)
+            if not urlparse(vault_url).path.startswith("/project/"):
+                raise Err("Vault URL must point to a project.")
+        elif source:
+            try:
+                from .vault import validate_vault_url
+                possible_url = validate_vault_url(source)
+                if urlparse(possible_url).path.startswith("/project/"):
+                    vault_url = possible_url
+            except Err:
+                pass
+        if not isinstance(author, str) or len(author) > 512:
+            raise Err("Invalid mod author metadata.")
+        if not isinstance(version, str) or len(version) > 128:
+            raise Err("Invalid mod version metadata.")
         self.user.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
@@ -203,7 +243,9 @@ class Library:
         if not files:
             raise Err("Nothing was installed (everything already existed).")
         self.mods[name] = {"files": files, "stash": stash, "enabled": True,
-                           "date": datetime.now().isoformat(timespec="seconds"), "source": source or str(archive)}
+                           "date": datetime.now().isoformat(timespec="seconds"), "source": source or str(archive),
+                           "requires": list(requires), "dependents": [], "vault_url": vault_url,
+                           "author": author, "version": version}
         try:
             self.save()
         except Exception as e:  # noqa: BLE001
@@ -211,6 +253,7 @@ class Library:
                 self._undeploy(name)
             except Exception:
                 pass
+            self.mods.pop(name, None)
             raise Err(f"Could not save registry: {e}")
         return name
 
@@ -240,7 +283,7 @@ class Library:
                     else:
                         # destructive: park the file in trash instead of deleting it
                         if trash_root is None:
-                            trash_root = self.base / "trash" / f"undeploy-{name}-{datetime.now():%Y%m%d-%H%M%S}"
+                            trash_root = self._new_trash_root(f"undeploy-{name}")
                         dest = trash_root / rel
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.move(str(tgt), str(dest))
@@ -261,7 +304,12 @@ class Library:
                             shutil.move(str(dst_fwd), str(src_fwd))
                     else:
                         _, copy_dst, _ = entry
-                        Path(copy_dst).unlink(missing_ok=True)
+                        if Path(copy_dst).exists():
+                            if trash_root is None:
+                                trash_root = self._new_trash_root("rollback-copy")
+                            dest = trash_root / "copies" / Path(copy_dst).name
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(copy_dst), str(dest))
                 except OSError:
                     pass
             raise
@@ -324,17 +372,14 @@ class Library:
             self.check_dependents_for_disable(name, force=force_deps)
             self._undeploy(name)
         self._relink(name)
-        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        trash_root = self._new_trash_root(f"remove-{name}")
         for d in (self.base / "disabled" / name, self.base / "stash" / name):
             if d.exists():
-                trash = self.base / "trash" / f"remove-{name}-{ts}" / d.name
+                trash = trash_root / d.name
                 try:
-                    trash.parent.mkdir(parents=True, exist_ok=True)
-                    if trash.exists():
-                        shutil.rmtree(trash, ignore_errors=True)
                     shutil.move(str(d), str(trash))
-                except OSError:
-                    shutil.rmtree(d, ignore_errors=True)
+                except OSError as e:
+                    raise Err(f"Could not move '{d}' to .nwnmods/trash/: {e}") from e
         del self.mods[name]
         try:
             self.save()
@@ -345,6 +390,7 @@ class Library:
     def _relink(self, name):
         """Another mod Y overwrote files from 'name': Y inherits what 'name' had stashed underneath."""
         m = self.mods[name]
+        trash_root = None
         for n, o in self.mods.items():
             if n == name:
                 continue
@@ -358,7 +404,12 @@ class Library:
                     shutil.move(str(src), str(dst))
                     o["stash"][k] = m["stash"][k]
                 else:
-                    dst.unlink(missing_ok=True)
+                    if dst.exists():
+                        if trash_root is None:
+                            trash_root = self._new_trash_root(f"relink-{name}")
+                        trash = trash_root / "stash" / n / k
+                        trash.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(dst), str(trash))
                     del o["stash"][k]
 
     def _get(self, name):
@@ -386,6 +437,14 @@ class Library:
         m = self._get(name)
         m["requires"] = [r for r in (requires or []) if r]
         self.save()
+
+    def plan_install(self, mod, **kwargs):
+        from .dependencies import plan_install
+        return plan_install(self, mod, **kwargs)
+
+    def execute_install_plan(self, plan, **kwargs):
+        from .dependencies import execute_plan
+        return execute_plan(self, plan, **kwargs)
 
     def dependents(self, name):
         return [n for n, m in self.mods.items() if name in (m.get("requires") or [])]

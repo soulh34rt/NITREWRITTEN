@@ -23,9 +23,9 @@ from ._common import (AUTHOR, Err, REPO_URL, STATE_COLORS, STATE_LABELS, STATE_S
 from .detection import (Game, classify, detect_all, launch, launch_preferred,
                         open_path, select_game)
 from .erf import hak_conflicts, inspect_module, module_requirements
-from .files import CONTENT_DIRS, download, fetch_bytes, setup_7zip
+from .files import CONTENT_DIRS, download, setup_7zip
 from .library import Library
-from .vault import VAULT_GAMES, _author_is_valid, http_get, parse_project, vault_catalog
+from .vault import VAULT_GAMES, _author_is_valid, vault_catalog, vault_fetch_bytes, vault_project_info
 
 
 def _vault_fields_with_author(fields, item):
@@ -568,6 +568,7 @@ def run_gui(initial_user=None):
         def _build_mods(self):
             p = self.tab_mods
             self._btns(p, (("Install Files...", self.install_files), ("Install Folder...", self.install_dir),
+                           ("Install with Dependencies...", self.install_with_deps_ui),
                            ("Install URL...", self.install_url), ("Enable", self.enable),
                            ("Disable", self.disable), ("Uninstall", self.remove),
                            ("View Files", self.show_files), ("Conflicts", self.show_conflicts)))
@@ -1069,6 +1070,88 @@ def run_gui(initial_user=None):
             if ps:
                 self.do_install(ps)
 
+        def install_with_deps_ui(self):
+            if not self._need_lib():
+                return
+            path = filedialog.askopenfilename(title="Select a mod archive or module",
+                                              filetypes=MOD_FILETYPES)
+            if not path:
+                return
+            self.bg(lambda: self.lib.plan_install(path), self._dependency_plan_dialog,
+                    lambda e: messagebox.showerror("Dependency Plan", str(e)))
+
+        def _dependency_plan_dialog(self, plan):
+            window = tk.Toplevel(self)
+            window.title("Dependency Plan")
+            window.geometry("720x520")
+            ttk.Label(window, text="Review the plan. Nothing will be installed until you confirm.",
+                      style="Secondary.TLabel").pack(anchor="w", padx=10, pady=(10, 4))
+            body = ttk.Frame(window)
+            body.pack(fill="both", expand=True, padx=10, pady=6)
+            canvas = tk.Canvas(body, highlightthickness=0)
+            scrollbar = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+            rows = ttk.Frame(canvas)
+            rows.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.create_window((0, 0), window=rows, anchor="nw")
+            canvas.configure(yscrollcommand=scrollbar.set)
+            canvas.pack(side="left", fill="both", expand=True)
+            scrollbar.pack(side="right", fill="y")
+            selections = {}
+            items = plan["items_by_key"]
+            for key in plan["order"]:
+                item = items[key]
+                var = tk.BooleanVar(value=True)
+                label = f"{item['name']}  [{item['confidence']}]  —  {item.get('file_name') or item.get('source') or item.get('url')}"
+                check = ttk.Checkbutton(rows, text=label, variable=var)
+                check.pack(anchor="w", pady=2)
+                if key == plan["root"]:
+                    check.state(["disabled"])
+                selections[key] = var
+            for item in plan["items"]:
+                if item["installed"]:
+                    ttk.Label(rows, text=f"Already installed: {item['name']}",
+                              style="Secondary.TLabel").pack(anchor="w", pady=2)
+            if not plan["order"]:
+                ttk.Label(rows, text="Nothing new needs installation.",
+                          style="Secondary.TLabel").pack(anchor="w", pady=4)
+            if plan["unresolved"]:
+                ttk.Label(rows, text="Unresolved requirements:", foreground="#b04040").pack(anchor="w", pady=(8, 2))
+                for issue in plan["unresolved"]:
+                    text = f"{issue['name']}: {issue['reason']}"
+                    if issue["candidates"]:
+                        text += " — candidates: " + ", ".join(item["title"] for item in issue["candidates"])
+                    ttk.Label(rows, text=text, wraplength=660).pack(anchor="w", pady=1)
+
+            buttons = ttk.Frame(window)
+            buttons.pack(fill="x", padx=10, pady=(4, 10))
+
+            def confirm():
+                selected = [key for key, var in selections.items() if var.get()]
+                if not selected:
+                    return messagebox.showinfo("Dependency Plan", "Select at least the root mod to install.")
+                if len(selected) != len(selections) and not messagebox.askyesno(
+                        "Partial Dependency Plan", "Unchecked dependencies will not be installed. Continue?"):
+                    return
+                installed = self._execute_dependency_plan(plan, selected)
+                if installed is not None:
+                    window.destroy()
+
+            install = ttk.Button(buttons, text="Install Selected", command=confirm)
+            install.pack(side="right", padx=4)
+            ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right", padx=4)
+            if not plan["ready"] or not selections:
+                install.state(["disabled"])
+
+        def _execute_dependency_plan(self, plan, selected):
+            installed = self.guard(lambda: self.lib.execute_install_plan(
+                plan, selected=selected, lowercase=self.v_lower.get(), on_conflict=self.ask_conflict))
+            if installed is None:
+                return None
+            for name in installed:
+                self.log(f"Installed dependency plan item: {name}")
+            self.refresh_all()
+            return installed
+
         def inspect_module_ui(self):
             if not self._need_lib():
                 return
@@ -1476,7 +1559,7 @@ def run_gui(initial_user=None):
                 if self.vault_sel is it:
                     self._vault_details(it, info)
             
-            self.bg(lambda: parse_project(http_get(it["url"]), it["url"]), lambda i: ok(i),
+            self.bg(lambda: vault_project_info(it["url"]), lambda i: ok(i),
                     lambda e: (self._vtext(f'{it["title"]}\n\n{it["desc"]}\n\n(Could not load details: {e})')))
 
         def _vault_details(self, it, info):
@@ -1493,7 +1576,7 @@ def run_gui(initial_user=None):
             if info["files"]:
                 self.lb_vfiles.selection_set(0)
             if info["image"]:
-                self.bg(lambda: fetch_bytes(info["image"]), lambda b: self._set_img(b, it),
+                self.bg(lambda: vault_fetch_bytes(info["image"]), lambda b: self._set_img(b, it),
                         lambda _e: None)
 
         def _set_img(self, data, it):
@@ -1525,23 +1608,11 @@ def run_gui(initial_user=None):
             sel = self.lb_vfiles.curselection()
             f = info["files"][sel[0] if sel else 0]
             name = re.sub(r'[\\/:*?"<>|]+', "-", info["title"] or it["title"]).strip()[:80]
-            self.log(f"Downloading {f['name']} ...")
-            tmp = Path(tempfile.mkdtemp(prefix="nwnmods-"))
-            
-            def done(path):
-                n = self.guard(self.lib.install, path, name, self.v_lower.get(), self.ask_conflict, it["url"])
-                shutil.rmtree(tmp, ignore_errors=True)
-                if n:
-                    self.log(f"\u2714 Installed from Vault: {n}")
-                    self._log_skipped()
-                    self.refresh_all()
-            
-            def fail(e):
-                shutil.rmtree(tmp, ignore_errors=True)
-                self.log(f"\u2718 Download failed: {e}")
-                messagebox.showerror("Download Failed", str(e))
-            
-            self.bg(lambda: download(f["url"], tmp, it["url"], f["name"]), lambda p: done(p), lambda e: fail(e))
+            self.bg(lambda: self.lib.plan_install(it["url"], root_name=name,
+                                                  root_file_url=f["url"], root_file_name=f["name"],
+                                                  project_details=info),
+                    self._dependency_plan_dialog,
+                    lambda e: messagebox.showerror("Dependency Plan", str(e)))
 
         # ---- perfiles y copias
         def prof_name(self):

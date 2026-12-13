@@ -19,6 +19,23 @@ def pick(args):
     return games[args.game]
 
 
+def _print_dependency_plan(plan):
+    items = plan["items_by_key"]
+    print("Dependency plan:")
+    for key in plan["order"]:
+        item = items[key]
+        confidence = item.get("confidence", "none")
+        location = item.get("download_url") or item.get("source") or "unavailable"
+        print(f"  {item['name']} [{confidence}] — {location}")
+    if plan["unresolved"]:
+        print("Unresolved:")
+        for issue in plan["unresolved"]:
+            print(f"  {issue['name']}: {issue['reason']}")
+            for candidate in issue["candidates"]:
+                print(f"    candidate: {candidate['title']} [{candidate['confidence']}] {candidate['url']}")
+    print("Plan is ready." if plan["ready"] else "Plan is incomplete; no installation was performed.")
+
+
 def cli(argv):
     ap = argparse.ArgumentParser(prog="nwnmods", description="Mod Manager for Neverwinter Nights")
     ap.add_argument("--version", action="version", version=f"nwnmods {VERSION}")
@@ -33,10 +50,15 @@ def cli(argv):
     i.add_argument("--name")
     i.add_argument("--force", action="store_true", help="overwrite (with backup)")
     i.add_argument("--keep-case", action="store_true")
+    i.add_argument("--with-deps", action="store_true", help="preview dependencies before installing")
+    i.add_argument("--yes", action="store_true", help="execute the dependency plan")
+    i.add_argument("--file-url", help="select a direct Vault project file for dependency installation")
     ins = sp.add_parser("inspect", help="inspect a module's name and hak/TLK requirements")
     ins.add_argument("file", metavar="module.mod")
     hc = sp.add_parser("hak-conflicts", help="show resource conflicts between module haks")
     hc.add_argument("items", nargs="+", metavar="module-or-hak")
+    dp = sp.add_parser("deps", help="preview dependencies for a mod, module, or Vault project")
+    dp.add_argument("mod")
     for c in ("enable", "disable", "remove"):
         p = sp.add_parser(c)
         p.add_argument("name")
@@ -143,6 +165,12 @@ def cli(argv):
         else:
             print("No duplicated resources found.")
         return
+    if a.cmd == "deps":
+        g = pick(a)
+        lib = Library(g.user)
+        plan = lib.plan_install(a.mod)
+        _print_dependency_plan(plan)
+        return
     g = pick(a)
     if a.cmd == "inspect":
         info = inspect_module(a.file)
@@ -159,6 +187,20 @@ def cli(argv):
     lib = Library(g.user)
     cfg = load_cfg()
     if a.cmd == "install":
+        if a.with_deps:
+            if a.file_url and not (a.file.startswith("https://") or a.file.startswith("http://")):
+                raise Err("--file-url can only be used with a Vault project URL.")
+            plan = lib.plan_install(a.file, root_name=a.name, root_file_url=a.file_url)
+            _print_dependency_plan(plan)
+            if not a.yes:
+                print("Preview only; rerun with --with-deps --yes to install.")
+                return
+            names = lib.execute_install_plan(plan, lowercase=not a.keep_case and cfg["lowercase"],
+                                             on_conflict=lambda c: "overwrite" if a.force else "skip")
+            print(f"[OK] installed dependency plan: {', '.join(names)}")
+            return
+        if a.yes or a.file_url:
+            raise Err("--yes and --file-url require --with-deps.")
         n = lib.install(a.file, a.name, not a.keep_case and cfg["lowercase"],
                         lambda c: "overwrite" if a.force else "skip")
         print(f"[OK] '{n}': {len(lib.mods[n]['files'])} files")

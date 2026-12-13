@@ -2,14 +2,15 @@ import html as htmlmod
 import hashlib
 import json
 import re
+import threading
 import time
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlsplit, urlunparse
 
 from . import config
-from ._common import Err, MAX_TOTAL_BYTES, UA
+from ._common import Err, UA
 
 
 VAULT = "https://neverwintervault.org"
@@ -17,6 +18,19 @@ VAULT_GAMES = {"NWN:EE": "nwnee", "NWN 1": "nwn1", "All": "all"}
 VAULT_TTL = 6 * 3600  # catalog is cached for 6h to avoid excessive requests
 VAULT_CACHE_DEFAULT_MB = 200  # default disk cache limit for Vault images
 MAX_CATALOG_PAGES = 2000
+MAX_CATALOG_ITEMS = 20_000
+MAX_CATALOG_PAGE_ITEMS = 500
+MAX_CATALOG_CACHE_BYTES = 64 * 1024 * 1024
+MAX_VAULT_PAGE_BYTES = 8 * 1024 * 1024
+MAX_VAULT_IMAGE_BYTES = 16 * 1024 * 1024
+MAX_PROJECT_CACHE_BYTES = 2 * 1024 * 1024
+MAX_PROJECT_CACHE_FILES = 2000
+MAX_PROJECT_FILES = 100
+MAX_PROJECT_LINKS = 100
+MIN_VAULT_REQUEST_INTERVAL = 0.3
+_VAULT_REQUEST_LOCK = threading.Lock()
+_PROJECT_CACHE_LOCK = threading.RLock()
+_LAST_VAULT_REQUEST = 0.0
 
 
 class CatalogResult(list):
@@ -24,6 +38,33 @@ class CatalogResult(list):
         super().__init__(items)
         self.complete = complete
         self.reason = reason
+
+
+def cached_vault_catalog(game="nwnee"):
+    if game not in set(VAULT_GAMES.values()):
+        return None
+    cache = config.CFG.parent / f"vault_{game}.json"
+    try:
+        if not cache.is_file() or cache.stat().st_size > MAX_CATALOG_CACHE_BYTES:
+            return None
+        if time.time() - cache.stat().st_mtime > VAULT_TTL:
+            return None
+        data = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if (not isinstance(data, dict) or data.get("complete") is not True or not isinstance(data.get("items"), list)
+            or len(data["items"]) > MAX_CATALOG_ITEMS):
+        return None
+    items = data["items"]
+    for item in items:
+        if (not isinstance(item, dict) or not isinstance(item.get("title"), str) or len(item["title"]) > 512
+                or not isinstance(item.get("url"), str) or len(item["url"]) > 2048
+                or not _is_project_url(item["url"])):
+            return None
+        if any(not isinstance(item.get(field), str) or len(item[field]) > limit
+               for field, limit in (("author", 512), ("desc", 3000), ("cat", 512), ("posted", 64))):
+            return None
+    return CatalogResult(items)
 
 
 # --------------------------------------------------------------------------- image disk cache
@@ -43,7 +84,10 @@ def _vault_cache_name(url: str) -> str:
 def vault_cache_get(url: str, directory=None) -> bytes | None:
     p = vault_cache_dir(directory) / _vault_cache_name(url)
     try:
-        return p.read_bytes() if p.is_file() else None
+        if not p.is_file() or p.stat().st_size > MAX_VAULT_IMAGE_BYTES:
+            return None
+        data = p.read_bytes()
+        return data if len(data) <= MAX_VAULT_IMAGE_BYTES else None
     except OSError:
         return None
 
@@ -77,6 +121,8 @@ def _vault_cache_enforce(d: Path, limit_bytes: int) -> None:
 
 def vault_cache_put(url: str, data: bytes, directory=None, limit_mb=None) -> None:
     """Store an image on disk and enforce the size limit (oldest files first)."""
+    if not isinstance(data, bytes) or len(data) > MAX_VAULT_IMAGE_BYTES:
+        return
     d = vault_cache_dir(directory)
     try:
         d.mkdir(parents=True, exist_ok=True)
@@ -106,19 +152,189 @@ def vault_cache_clear(directory=None) -> int:
     return n
 
 
-def http_get(url: str, timeout=40) -> str:
+def http_get(url: str, timeout=40, max_bytes=MAX_VAULT_PAGE_BYTES) -> str:
+    global _LAST_VAULT_REQUEST
     try:
-        headers = {"User-Agent": UA}
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
-            charset = r.headers.get_content_charset() or "utf-8"
-            data = r.read(MAX_TOTAL_BYTES + 1)
-            if len(data) > MAX_TOTAL_BYTES:
-                raise Err("Response too large.")
-            return data.decode(charset, "replace")
+        url = validate_vault_url(url)
+        if (not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1
+                or max_bytes > MAX_VAULT_PAGE_BYTES):
+            raise Err("Invalid Vault response size limit.")
+        with _VAULT_REQUEST_LOCK:
+            delay = MIN_VAULT_REQUEST_INTERVAL - (time.monotonic() - _LAST_VAULT_REQUEST)
+            if delay > 0:
+                time.sleep(delay)
+            _LAST_VAULT_REQUEST = time.monotonic()
+            headers = {"User-Agent": UA}
+            opener = urllib.request.build_opener(_VaultRedirectHandler())
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+                charset = r.headers.get_content_charset() or "utf-8"
+                data = r.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise Err("Response too large.")
+                return data.decode(charset, "replace")
     except Err:
         raise
     except Exception as e:  # noqa: BLE001
         raise Err(f"Request failed: {e}")
+
+
+def _is_vault_url(url):
+    try:
+        parsed = urlsplit(url)
+    except (TypeError, ValueError):
+        return False
+    return parsed.scheme.lower() == "https" and parsed.netloc.casefold() == "neverwintervault.org"
+
+
+class _VaultRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_vault_url(newurl):
+            raise Err("Vault redirect was rejected because it left the HTTPS Neverwinter Vault host.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def validate_vault_url(url):
+    if not isinstance(url, str) or len(url) > 2048 or not _is_vault_url(url):
+        raise Err("Only HTTPS URLs from Neverwinter Vault are allowed.")
+    parsed = urlsplit(url)
+    if not parsed.path.startswith("/") or parsed.username or parsed.password:
+        raise Err("Only HTTPS URLs from Neverwinter Vault are allowed.")
+    return parsed._replace(fragment="").geturl()
+
+
+def _is_project_url(url):
+    return _is_vault_url(url) and urlsplit(url).path.startswith("/project/")
+
+
+def _vault_http_get(url):
+    url = validate_vault_url(url)
+    return http_get(url)
+
+
+def vault_fetch_bytes(url):
+    global _LAST_VAULT_REQUEST
+    url = validate_vault_url(url)
+    cached = vault_cache_get(url)
+    if cached is not None:
+        return cached
+    with _VAULT_REQUEST_LOCK:
+        cached = vault_cache_get(url)
+        if cached is not None:
+            return cached
+        delay = MIN_VAULT_REQUEST_INTERVAL - (time.monotonic() - _LAST_VAULT_REQUEST)
+        if delay > 0:
+            time.sleep(delay)
+        _LAST_VAULT_REQUEST = time.monotonic()
+        try:
+            opener = urllib.request.build_opener(_VaultRedirectHandler())
+            request = urllib.request.Request(url, headers={"User-Agent": UA})
+            with opener.open(request, timeout=40) as response:
+                data = response.read(MAX_VAULT_IMAGE_BYTES + 1)
+        except Err:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise Err(f"Vault image request failed: {e}") from e
+        if len(data) > MAX_VAULT_IMAGE_BYTES:
+            raise Err("Vault image exceeds the supported size limit.")
+    vault_cache_put(url, data)
+    return data
+
+
+def _project_cache_path(url):
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return config.CFG.parent / "vault_projects" / f"{digest}.json"
+
+
+def _project_info_valid(info, url):
+    if not isinstance(info, dict) or info.get("url") != url:
+        return False
+    if not isinstance(info.get("title"), str) or len(info["title"]) > 512:
+        return False
+    if not isinstance(info.get("desc"), str) or len(info["desc"]) > 100_000:
+        return False
+    fields = info.get("fields")
+    files = info.get("files")
+    links = info.get("project_links")
+    images = info.get("images")
+    if not isinstance(fields, dict) or len(fields) > 100:
+        return False
+    if not all(isinstance(k, str) and len(k) <= 128 and isinstance(v, str) and len(v) <= 10_000
+               for k, v in fields.items()):
+        return False
+    if not isinstance(files, list) or len(files) > MAX_PROJECT_FILES:
+        return False
+    if not isinstance(links, list) or len(links) > MAX_PROJECT_LINKS:
+        return False
+    if not isinstance(images, list) or len(images) > MAX_PROJECT_FILES:
+        return False
+    for file in files:
+        if (not isinstance(file, dict) or not isinstance(file.get("name"), str) or len(file["name"]) > 512
+                or not isinstance(file.get("url"), str) or not _is_vault_url(file["url"])):
+            return False
+    for link in links:
+        if (not isinstance(link, dict) or not isinstance(link.get("title"), str) or len(link["title"]) > 512
+                or not isinstance(link.get("url"), str) or not _is_project_url(link["url"])):
+            return False
+    if any(not isinstance(image, str) or not _is_vault_url(image) for image in images):
+        return False
+    image = info.get("image")
+    return image is None or isinstance(image, str) and _is_vault_url(image)
+
+
+def cached_project_info(url):
+    url = validate_vault_url(url)
+    path = _project_cache_path(url)
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_PROJECT_CACHE_BYTES:
+            return None
+        if time.time() - path.stat().st_mtime > VAULT_TTL:
+            return None
+        raw = path.read_bytes()
+        if len(raw) > MAX_PROJECT_CACHE_BYTES:
+            return None
+        info = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return info if _project_info_valid(info, url) else None
+
+
+def _store_project_info(url, info):
+    if not _project_info_valid(info, url):
+        return
+    try:
+        raw = json.dumps(info, ensure_ascii=False).encode("utf-8")
+        if len(raw) > MAX_PROJECT_CACHE_BYTES:
+            return
+        path = _project_cache_path(url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            count = 0
+            for candidate in path.parent.glob("*.json"):
+                count += 1
+                if count >= MAX_PROJECT_CACHE_FILES:
+                    return
+        temporary = path.with_suffix(".tmp")
+        temporary.write_bytes(raw)
+        temporary.replace(path)
+    except OSError:
+        pass
+
+
+def vault_project_info(url, force=False):
+    url = validate_vault_url(url)
+    if not _is_project_url(url):
+        raise Err("Expected a Neverwinter Vault project URL.")
+    with _PROJECT_CACHE_LOCK:
+        if not force:
+            cached = cached_project_info(url)
+            if cached is not None:
+                return cached
+        html = _vault_http_get(url)
+        info = parse_project(html, url)
+        if not _project_info_valid(info, url):
+            raise Err("Vault project page contained invalid or unsupported data.")
+        _store_project_info(url, info)
+        return info
 
 
 def _norm(t: str) -> str:
@@ -132,6 +348,7 @@ class _CatalogParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.base, self.items = base, []
         self.cat, self._h2, self._row, self._cell = "", None, None, None
+        self.invalid = False
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -169,19 +386,35 @@ class _CatalogParser(HTMLParser):
             return
         href = next(h for h in row[idx]["h"] if "/project/" in h)
         url = urljoin(self.base, htmlmod.unescape(href)).split("#")[0]
+        if not _is_project_url(url):
+            return
         parts = urlparse(url).path.strip("/").split("/")
         get = lambda k: texts[k] if k < len(texts) else ""  # noqa: E731
-        votes = texts[-1] if texts and texts[-1].lstrip("-").isdigit() else "0"
+        vote_text = texts[-1] if texts and texts[-1].lstrip("-").isdigit() else "0"
+        if len(vote_text) > 12:
+            self.invalid = True
+            return
+        votes = int(vote_text)
+        title, author, desc = texts[idx], get(idx + 1), get(idx + 2)
+        posted = get(idx + 3)
+        if (len(self.items) >= MAX_CATALOG_PAGE_ITEMS or len(title) > 512 or len(author) > 512
+                or len(desc) > 3000 or len(self.cat) > 512 or len(posted) > 64 or len(url) > 2048):
+            self.invalid = True
+            return
         self.items.append({
-            "title": texts[idx], "url": url, "game": parts[1] if len(parts) > 1 else "",
+            "title": title, "url": url, "game": parts[1] if len(parts) > 1 else "",
             "cat": self.cat or (parts[2].replace("-", " ").title() if len(parts) > 2 else ""),
-            "author": get(idx + 1), "desc": get(idx + 2), "posted": get(idx + 3), "votes": int(votes)})
+            "author": author, "desc": desc, "posted": posted, "votes": int(votes)})
 
 
 def parse_catalog(html: str, base: str):
+    if not isinstance(html, str) or len(html) > MAX_VAULT_PAGE_BYTES:
+        raise Err("Vault catalog page exceeds the supported size limit.")
     p = _CatalogParser(base)
     p.feed(html)
     p.close()
+    if p.invalid:
+        raise Err("Vault catalog page contains too many or oversized project rows.")
     m = re.search(r'<li[^>]*class="[^"]*pager-next[^"]*"[^>]*>\s*<a[^>]*href="([^"]+)"', html)
     return p.items, (urljoin(base, htmlmod.unescape(m.group(1))) if m else None)
 
@@ -195,14 +428,13 @@ def _catalog_order_url(url: str) -> str:
 
 
 def vault_catalog(game: str, force=False, progress=None) -> CatalogResult:
+    if game not in set(VAULT_GAMES.values()):
+        raise Err("Unsupported Vault catalog.")
     cache = config.CFG.parent / f"vault_{game}.json"
-    if not force and cache.exists() and time.time() - cache.stat().st_mtime < VAULT_TTL:
-        try:
-            data = json.loads(cache.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("complete") is True and isinstance(data.get("items"), list):
-                return CatalogResult(data["items"])
-        except Exception:
-            pass
+    if not force:
+        cached = cached_vault_catalog(game)
+        if cached is not None:
+            return cached
     items, url, seen = [], _catalog_order_url(f"{VAULT}/catalog/{game}"), set()
     complete, reason = True, None
     while url:
@@ -219,20 +451,35 @@ def vault_catalog(game: str, force=False, progress=None) -> CatalogResult:
             except Exception:
                 pass
         try:
-            html = http_get(url)
+            html = _vault_http_get(url)
             got, next_url = parse_catalog(html, url)
         except Exception as e:  # noqa: BLE001
             complete, reason = False, str(e)
             break
         items += got
-        url = _catalog_order_url(next_url) if next_url else None
+        approx_bytes = sum(sum(len(str(value)) for value in item.values()) + 64 for item in items)
+        if approx_bytes > MAX_CATALOG_CACHE_BYTES:
+            complete, reason, url = False, "Catalog data size limit reached.", None
+            break
+        if next_url:
+            try:
+                url = _catalog_order_url(validate_vault_url(next_url))
+            except Err as e:
+                complete, reason, url = False, str(e), None
+        else:
+            url = None
     items = list({i["url"]: i for i in items}.values())
+    if len(items) > MAX_CATALOG_ITEMS:
+        items = items[:MAX_CATALOG_ITEMS]
+        complete, reason = False, f"Catalog item limit reached ({MAX_CATALOG_ITEMS})."
     if not items and complete:
         raise Err("Could not read Vault catalog (offline or site changed?).")
     if complete:
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps({"complete": True, "items": items}, ensure_ascii=False), encoding="utf-8")
+            payload = json.dumps({"complete": True, "items": items}, ensure_ascii=False)
+            if len(payload.encode("utf-8")) <= MAX_CATALOG_CACHE_BYTES:
+                cache.write_text(payload, encoding="utf-8")
         except OSError:
             pass
     return CatalogResult(items, complete, reason)
@@ -269,6 +516,50 @@ class _Blocks(HTMLParser):
             self.buf.append(d)
 
 
+class _ProjectLinksParser(HTMLParser):
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+    BODY_CLASSES = {"field-name-body", "field--name-body"}
+
+    def __init__(self, base):
+        super().__init__(convert_charrefs=True)
+        self.base, self.depth, self.body_depth = base, 0, None
+        self.anchor, self.links, self.seen = None, [], set()
+        self.too_many_links = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = set((attrs.get("class") or "").split())
+        if tag in ("div", "section", "article") and self.body_depth is None and classes & self.BODY_CLASSES:
+            self.body_depth = self.depth + 1
+        if tag == "a" and self.body_depth is not None and attrs.get("href"):
+            url = urljoin(self.base, htmlmod.unescape(attrs["href"]))
+            if _is_project_url(url) and url not in self.seen:
+                if len(self.links) >= MAX_PROJECT_LINKS:
+                    self.too_many_links = True
+                else:
+                    self.anchor = {"url": url, "text": []}
+        if tag not in self.VOID:
+            self.depth += 1
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.anchor is not None:
+            title = _norm("".join(self.anchor["text"]))
+            url = self.anchor["url"]
+            if url not in self.seen:
+                self.seen.add(url)
+                self.links.append({"url": url, "title": title[:512]})
+            self.anchor = None
+        if tag not in self.VOID:
+            self.depth = max(0, self.depth - 1)
+        if self.body_depth is not None and self.depth < self.body_depth:
+            self.body_depth = None
+
+    def handle_data(self, data):
+        if self.anchor is not None:
+            self.anchor["text"].append(data)
+
+
 FIELD_LABELS = {"Category": "Category", "Game": "Game", "Requirements": "Requirements",
                 "Language": "Language", "Tags": "Tags", "Permissions": "Permissions"}
 AUTHOR_LABELS = ("Author", "Submitted by", "Created by")
@@ -296,6 +587,8 @@ def _is_project_field_label(block: str) -> bool:
 
 def parse_project(html: str, url: str) -> dict:
     """Extracts title, description, data and download links from a project page (best effort)."""
+    if not isinstance(html, str) or len(html) > MAX_VAULT_PAGE_BYTES:
+        raise Err("Vault project page exceeds the supported size limit.")
     bp = _Blocks()
     bp.feed(html)
     bp.close()
@@ -339,13 +632,22 @@ def parse_project(html: str, url: str) -> dict:
             fields["Author"] = author
             break
     files, seen = [], set()
+    link_parser = _ProjectLinksParser(url)
+    link_parser.feed(html)
+    link_parser.close()
+    if link_parser.too_many_links:
+        raise Err("Vault project description has too many project links.")
     pats = (r'<a\b[^>]*href="([^"]*pubdlcnt\.php\?[^\"]*fid=\d+[^\"]*)"[^>]*>(.*?)</a>',
             r'<a\b[^>]*href="([^"]*/files/project/\d+/files/[^\"]+)"[^>]*>(.*?)</a>')
     for pat in pats:
         for m in re.finditer(pat, html, re.S | re.I):
             href = urljoin(url, htmlmod.unescape(m.group(1)))
+            if not _is_vault_url(href):
+                continue
             label = _norm(htmlmod.unescape(re.sub(r"<[^>]+>", "", m.group(2))))
             if href not in seen:
+                if len(files) >= MAX_PROJECT_FILES:
+                    raise Err("Vault project has too many downloadable files.")
                 seen.add(href)
                 files.append({"url": href, "name": label or Path(urlparse(href).path).name or "file"})
     # All project images (page order, deduped by file name: full-size wins over thumbnail);
@@ -354,9 +656,13 @@ def parse_project(html: str, url: str) -> dict:
     pat_img = r'(?:src|href)="([^"]*/files/(?:styles/[^/"]+/public/)?project/\d+/images/[^"]+)"'
     for m in re.finditer(pat_img, html, re.I):
         u = urljoin(url, htmlmod.unescape(m.group(1)))
+        if not _is_vault_url(u):
+            continue
         name = Path(urlparse(u).path).name.lower()
         is_thumb = "/styles/" in u
         if name not in by_name:
+            if len(by_name) >= MAX_PROJECT_FILES:
+                raise Err("Vault project page has too many images.")
             by_name[name] = [u, is_thumb]
             order.append(name)
         elif by_name[name][1] and not is_thumb:
@@ -364,4 +670,4 @@ def parse_project(html: str, url: str) -> dict:
     imgs = [by_name[n][0] for n in order]
     image = imgs[0] if imgs else None
     return {"title": title, "url": url, "desc": desc, "fields": fields, "files": files,
-            "image": image, "images": imgs}
+            "image": image, "images": imgs, "project_links": link_parser.links}

@@ -10,6 +10,7 @@ from ._common import (APP, AUTHOR, Err, MAX_ENTRIES, MAX_FILE_BYTES, MAX_NAME_LE
 from .cli import cli, main, pick
 from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch, launch_preferred, open_path,
                         other_bases, safe_dirs, select_game, steam_libraries, steam_workshop_items)
+from .dependencies import execute_plan, plan_install
 from .files import (CONTENT_DIRS, DEST, IGNORE_EXT, IGNORE_NAMES, KNOWN, LOWER_DIRS, _inside, _safe_filename,
                     _safe_member_name, _strip_symlinks, download, extract, fetch_bytes, map_path, setup_7zip)
 from .erf import ErfArchive, ErfResource, hak_conflicts, inspect_module, module_requirements
