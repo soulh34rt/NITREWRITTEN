@@ -189,3 +189,342 @@ class ErfArchive:
             raise
         except OSError as e:
             raise Err(f"Could not extract ERF resource '{resource.resref}': {e}") from e
+
+
+GFF_HEADER_SIZE = 56
+GFF_RECORD_SIZE = 12
+GFF_LABEL_SIZE = 16
+MAX_MODULE_IFO_BYTES = 16 * 1024 * 1024
+MAX_GFF_STRUCTS = 20_000
+MAX_GFF_FIELDS = 100_000
+MAX_GFF_LABELS = 100_000
+MAX_GFF_STRINGS = 4096
+MAX_GFF_STRING_BYTES = 1024 * 1024
+MAX_GFF_DEPTH = 64
+MAX_GFF_NODES = 100_000
+IFO_RESOURCE_TYPE = 2014
+
+
+@dataclass(frozen=True)
+class _GffField:
+    index: int
+    label: str
+    field_type: int
+    value: int
+
+
+def _gff_range(offset, length, file_size, label):
+    if offset < GFF_HEADER_SIZE or length < 0 or offset > file_size or length > file_size - offset:
+        raise Err(f"Invalid GFF {label} range.")
+    return offset, offset + length
+
+
+def _check_gff_sections(sections):
+    used = sorted((start, end, name) for name, (start, end) in sections.items() if end > start)
+    for previous, current in zip(used, used[1:]):
+        if current[0] < previous[1]:
+            raise Err(f"GFF {current[2]} overlaps {previous[2]}.")
+
+
+class _GffReader:
+    """Bounded reader for the BioWare Aurora GFF V3.2 tables used by module.ifo."""
+
+    def __init__(self, data):
+        if len(data) < GFF_HEADER_SIZE:
+            raise Err("GFF data has a truncated header.")
+        if len(data) > MAX_MODULE_IFO_BYTES:
+            raise Err("module.ifo exceeds the supported GFF size limit.")
+        self.data = data
+        try:
+            self.file_type, self.version = struct.unpack_from("<4s4s", data)
+            self.file_type = self.file_type.decode("ascii")
+            self.version = self.version.decode("ascii")
+            values = struct.unpack_from("<12I", data, 8)
+        except (UnicodeDecodeError, struct.error) as e:
+            raise Err("GFF data has an invalid header.") from e
+        if self.version != "V3.2":
+            raise Err(f"Unsupported GFF version: {self.version!r}; expected 'V3.2'.")
+
+        (struct_offset, struct_count, field_offset, field_count, label_offset, label_count,
+         data_offset, data_size, field_indices_offset, field_indices_size,
+         list_indices_offset, list_indices_size) = values
+        if not 1 <= struct_count <= MAX_GFF_STRUCTS:
+            raise Err(f"GFF structure count is outside the supported limit ({MAX_GFF_STRUCTS}).")
+        if field_count > MAX_GFF_FIELDS or label_count > MAX_GFF_LABELS:
+            raise Err("GFF field or label count exceeds the supported limit.")
+        if data_size > MAX_MODULE_IFO_BYTES or field_indices_size > MAX_MODULE_IFO_BYTES:
+            raise Err("GFF data tables exceed the supported size limit.")
+        if list_indices_size > MAX_MODULE_IFO_BYTES:
+            raise Err("GFF list table exceeds the supported size limit.")
+        if field_indices_size % 4 or list_indices_size % 4:
+            raise Err("GFF index table size is not DWORD-aligned.")
+
+        sizes = {
+            "struct table": (struct_offset, struct_count * GFF_RECORD_SIZE),
+            "field table": (field_offset, field_count * GFF_RECORD_SIZE),
+            "label table": (label_offset, label_count * GFF_LABEL_SIZE),
+            "field data": (data_offset, data_size),
+            "field indices": (field_indices_offset, field_indices_size),
+            "list indices": (list_indices_offset, list_indices_size),
+        }
+        sections = {"header": (0, GFF_HEADER_SIZE)}
+        for label, (offset, size) in sizes.items():
+            if size:
+                sections[label] = _gff_range(offset, size, len(data), label)
+        _check_gff_sections(sections)
+
+        struct_data = self._slice(struct_offset, struct_count * GFF_RECORD_SIZE, len(data), "struct table")
+        field_data = self._slice(field_offset, field_count * GFF_RECORD_SIZE, len(data), "field table")
+        label_data = self._slice(label_offset, label_count * GFF_LABEL_SIZE, len(data), "label table")
+        self.field_data = self._slice(data_offset, data_size, len(data), "field data") if data_size else b""
+        field_indices = self._slice(field_indices_offset, field_indices_size, len(data), "field indices") \
+            if field_indices_size else b""
+        self.list_indices = self._slice(list_indices_offset, list_indices_size, len(data), "list indices") \
+            if list_indices_size else b""
+
+        self.structs = [struct.unpack_from("<III", struct_data, i * GFF_RECORD_SIZE)
+                        for i in range(struct_count)]
+        raw_fields = [struct.unpack_from("<III", field_data, i * GFF_RECORD_SIZE)
+                      for i in range(field_count)]
+        labels = []
+        for i in range(label_count):
+            raw = label_data[i * GFF_LABEL_SIZE:(i + 1) * GFF_LABEL_SIZE]
+            nul = raw.find(b"\x00")
+            if nul >= 0:
+                if any(raw[nul:]):
+                    raise Err("Invalid padding in GFF label table.")
+                raw = raw[:nul]
+            try:
+                label = raw.decode("ascii")
+            except UnicodeDecodeError as e:
+                raise Err("GFF label is not ASCII.") from e
+            if not label:
+                raise Err("GFF contains an empty field label.")
+            labels.append(label)
+
+        self.fields = []
+        for index, (field_type, label_index, value) in enumerate(raw_fields):
+            if field_type > 15:
+                raise Err(f"Unsupported GFF field type {field_type}.")
+            if label_index >= len(labels):
+                raise Err("GFF field references a label outside the label table.")
+            self.fields.append(_GffField(index, labels[label_index], field_type, value))
+
+        self.struct_fields = []
+        field_indices_count = field_indices_size // 4
+        for _, first, count in self.structs:
+            if count > field_count:
+                raise Err("GFF structure field count exceeds the field table.")
+            if count == 0:
+                indexes = ()
+            elif count == 1:
+                indexes = (first,)
+            else:
+                if first % 4:
+                    raise Err("GFF structure field index offset is not aligned.")
+                start = first // 4
+                if start > field_indices_count or count > field_indices_count - start:
+                    raise Err("GFF structure field indices are outside the index table.")
+                indexes = struct.unpack_from(f"<{count}I", field_indices, first)
+            if any(index >= field_count for index in indexes):
+                raise Err("GFF structure references a field outside the field table.")
+            self.struct_fields.append(tuple(self.fields[index] for index in indexes))
+
+        self.string_values = {}
+        self.locstring_values = {}
+        self.list_values = {}
+        for field in self.fields:
+            self._validate_field(field)
+        self._validate_depth()
+
+    def _slice(self, offset, size, file_size, label):
+        if size == 0:
+            return b""
+        if offset < GFF_HEADER_SIZE or offset > file_size or size > file_size - offset:
+            raise Err(f"Invalid GFF {label} offset or size.")
+        return self.data[offset:offset + size]
+
+    def _data_slice(self, offset, size, label):
+        if offset > len(self.field_data) or size > len(self.field_data) - offset:
+            raise Err(f"Invalid GFF {label} offset or size.")
+        return self.field_data[offset:offset + size]
+
+    def _prefixed_string(self, offset, label, max_size=MAX_GFF_STRING_BYTES):
+        size_header = self._data_slice(offset, 4, label)
+        length = struct.unpack("<I", size_header)[0]
+        if length > max_size:
+            raise Err(f"GFF {label} exceeds the string size limit.")
+        raw = self._data_slice(offset + 4, length, label)
+        return raw.decode("cp1252", errors="replace").rstrip("\x00")
+
+    def _decode_locstring(self, offset):
+        total_size = struct.unpack("<I", self._data_slice(offset, 4, "localized string"))[0]
+        if total_size < 8 or total_size > MAX_GFF_STRING_BYTES:
+            raise Err("Invalid GFF localized string size.")
+        body = self._data_slice(offset + 4, total_size, "localized string")
+        _, count = struct.unpack_from("<II", body)
+        if count > MAX_GFF_STRINGS:
+            raise Err("GFF localized string count exceeds the supported limit.")
+        cursor = 8
+        strings = []
+        for _ in range(count):
+            if len(body) - cursor < 8:
+                raise Err("Truncated GFF localized string entry.")
+            _, length = struct.unpack_from("<II", body, cursor)
+            cursor += 8
+            if length > MAX_GFF_STRING_BYTES or length > len(body) - cursor:
+                raise Err("Invalid GFF localized string length.")
+            strings.append(body[cursor:cursor + length].decode("cp1252", errors="replace").rstrip("\x00"))
+            cursor += length
+        if cursor != len(body):
+            raise Err("GFF localized string size does not match its entries.")
+        return strings
+
+    def _read_list(self, offset):
+        if offset % 4:
+            raise Err("GFF list offset is not DWORD-aligned.")
+        if offset > len(self.list_indices) or len(self.list_indices) - offset < 4:
+            raise Err("Invalid GFF list count offset or size.")
+        count = struct.unpack_from("<I", self.list_indices, offset)[0]
+        if count > MAX_GFF_STRUCTS:
+            raise Err("GFF list count exceeds the supported limit.")
+        byte_count = count * 4
+        if byte_count > len(self.list_indices) - offset - 4:
+            raise Err("Invalid GFF list indices offset or size.")
+        indexes = self.list_indices[offset + 4:offset + 4 + byte_count]
+        values = struct.unpack(f"<{count}I", indexes) if count else ()
+        if any(index >= len(self.structs) for index in values):
+            raise Err("GFF list references a structure outside the struct table.")
+        return tuple(values)
+
+    def _validate_field(self, field):
+        kind, value = field.field_type, field.value
+        if kind in (6, 7, 9):
+            self._data_slice(value, 8, "64-bit field")
+        elif kind == 10:
+            self.string_values[field.index] = self._prefixed_string(value, "CExoString")
+        elif kind == 11:
+            self.string_values[field.index] = self._prefixed_string(value, "ResRef", 16)
+        elif kind == 12:
+            self.locstring_values[field.index] = self._decode_locstring(value)
+        elif kind == 13:
+            size = struct.unpack("<I", self._data_slice(value, 4, "void field"))[0]
+            if size > MAX_GFF_STRING_BYTES:
+                raise Err("GFF void field exceeds the supported size limit.")
+            self._data_slice(value + 4, size, "void field")
+        elif kind == 14 and value >= len(self.structs):
+            raise Err("GFF field references a structure outside the struct table.")
+        elif kind == 15:
+            self.list_values[field.index] = self._read_list(value)
+
+    def _validate_depth(self):
+        stack = [(0, 0, frozenset())]
+        visits = 0
+        while stack:
+            struct_index, depth, ancestors = stack.pop()
+            if depth > MAX_GFF_DEPTH:
+                raise Err(f"GFF structure nesting exceeds the limit ({MAX_GFF_DEPTH}).")
+            if struct_index in ancestors:
+                raise Err("GFF contains a cyclic structure/list reference.")
+            ancestors = ancestors | {struct_index}
+            for field in self.struct_fields[struct_index]:
+                if field.field_type == 14:
+                    children = (field.value,)
+                elif field.field_type == 15:
+                    children = self.list_values[field.index]
+                else:
+                    continue
+                for child in children:
+                    visits += 1
+                    if visits > MAX_GFF_NODES:
+                        raise Err("GFF structure graph exceeds the supported node limit.")
+                    stack.append((child, depth + 1, ancestors))
+
+    def field(self, struct_index, label):
+        for field in self.struct_fields[struct_index]:
+            if field.label == label:
+                return field
+        return None
+
+    def string_field(self, struct_index, label):
+        field = self.field(struct_index, label)
+        if field is None:
+            return None
+        if field.field_type != 10:
+            raise Err(f"GFF field '{label}' is not a CExoString.")
+        return self.string_values[field.index]
+
+    def locstring_field(self, struct_index, label):
+        field = self.field(struct_index, label)
+        if field is None:
+            return None
+        if field.field_type != 12:
+            raise Err(f"GFF field '{label}' is not a CExoLocString.")
+        return self.locstring_values[field.index]
+
+    def list_field(self, struct_index, label):
+        field = self.field(struct_index, label)
+        if field is None:
+            return None
+        if field.field_type != 15:
+            raise Err(f"GFF field '{label}' is not a list.")
+        return self.list_values[field.index]
+
+
+def _module_resref(value, label):
+    value = value.strip()
+    if (not value or len(value) > 16 or any(ord(char) < 32 or char in "/\\:\x00" for char in value)
+            or value in (".", "..")):
+        raise Err(f"Invalid {label} resource reference in module.ifo.")
+    return value
+
+
+def inspect_module(path):
+    """Read the display name and hak/TLK requirements from a MOD ERF container."""
+    archive = ErfArchive(path)
+    if archive.file_type != "MOD ":
+        raise Err("Module inspection requires a MOD container.")
+    matches = [resource for resource in archive.resources
+               if resource.resref == "module" and resource.restype == IFO_RESOURCE_TYPE]
+    if not matches:
+        raise Err("Module container does not contain module.ifo.")
+    if len(matches) != 1:
+        raise Err("Module container contains ambiguous module.ifo resources.")
+    if matches[0].size > MAX_MODULE_IFO_BYTES:
+        raise Err("module.ifo exceeds the supported GFF size limit.")
+    gff = _GffReader(archive.extract_resource("module", IFO_RESOURCE_TYPE))
+    if gff.file_type != "IFO ":
+        raise Err(f"module.ifo has an unexpected GFF type: {gff.file_type!r}.")
+
+    name = ""
+    name_field = gff.field(0, "Mod_Name")
+    if name_field is not None:
+        if name_field.field_type == 12:
+            name = next((text for text in gff.locstring_field(0, "Mod_Name") if text.strip()), "")
+        elif name_field.field_type == 10:
+            name = gff.string_field(0, "Mod_Name") or ""
+        else:
+            raise Err("module.ifo field 'Mod_Name' has an unsupported GFF type.")
+    if not name.strip():
+        name = Path(path).stem
+
+    haks = []
+    hak_structs = gff.list_field(0, "Mod_HakList")
+    if hak_structs is not None:
+        for struct_index in hak_structs:
+            hak = gff.string_field(struct_index, "Mod_Hak")
+            if hak is None:
+                raise Err("A Mod_HakList entry has no Mod_Hak CExoString.")
+            if hak.strip():
+                haks.append(_module_resref(hak, "hak"))
+    if not haks:
+        legacy_hak = gff.string_field(0, "Mod_Hak")
+        if legacy_hak and legacy_hak.strip():
+            haks.append(_module_resref(legacy_hak, "hak"))
+
+    custom_tlk = gff.string_field(0, "Mod_CustomTlk")
+    if custom_tlk and custom_tlk.strip():
+        custom_tlk = _module_resref(custom_tlk, "custom TLK")
+    else:
+        custom_tlk = None
+    return {"name": name.strip(), "haks": haks, "custom_tlk": custom_tlk}
