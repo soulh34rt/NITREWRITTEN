@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"nwnmods/__init__.py" = ["F401", "F811"]
+"nwnmods/cli.py" = ["E501", "E702"]
+"nwnmods/config.py" = ["E501"]
+"nwnmods/gui.py" = ["E501", "E701"]
+"nwnmods/library.py" = ["E501", "E702"]
+"tests/test_nwnmods.py" = ["E501"]
