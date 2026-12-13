@@ -40,6 +40,22 @@ Built with a focus on simplicity and reliability, it keeps your game clean while
 
 ---
 
+## Screenshots
+
+### Neverwinter Vault browser
+
+![Vault browser with project search results and selected project details](docs/screenshots/vault-browser.png)
+
+### Mod management
+
+![Mod management view showing an active mod and its installation source](docs/screenshots/mod-management.png)
+
+### Profiles
+
+![Profiles view for saving and switching between sets of active mods](docs/screenshots/profiles.png)
+
+---
+
 ## 2. QUICK START
 
 ### Linux Users (AppImage)
