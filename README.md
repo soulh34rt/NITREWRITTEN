@@ -137,3 +137,7 @@ Made by **ada_dev**. Repository: https://github.com/soulh34rt/NITREWRITTEN
 Run `nwnmods about` (or `nwnmods --version`) for the same information from the CLI, or use the **About** button in Settings.
 
 *Neverwinter Nights is a trademark of Wizards of the Coast. NITREWRITTEN is an independent project and is not affiliated with Beamdog, Bioware or Wizards of the Coast.*
+
+## License
+
+NITREWRITTEN is licensed under the [MIT License](LICENSE). Third-party tools and libraries, including 7-Zip, retain their own licenses; see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
