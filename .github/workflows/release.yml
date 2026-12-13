@@ -43,6 +43,21 @@ jobs:
       - name: Build with PyInstaller
         run: |
           pyinstaller --onefile --noconsole --name NITREWRITTEN --icon resources/pluma.ico --add-data "resources;resources" --add-data "resources/tools;tools" nwnmods.py
+      - name: Smoke test Windows executable
+        shell: pwsh
+        run: |
+          $expectedVersion = python -c "from nwnmods._common import VERSION; print(VERSION)"
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the expected app version" }
+          $versionOutput = python -m nwnmods --version
+          if ($LASTEXITCODE -ne 0) { throw "python -m nwnmods --version failed" }
+          Write-Output $versionOutput
+          if (-not $versionOutput.Contains("nwnmods $expectedVersion")) { throw "Version output did not contain nwnmods $expectedVersion" }
+          python -m nwnmods --help | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "python -m nwnmods --help failed" }
+          $process = Start-Process -FilePath 'dist\NITREWRITTEN.exe' -PassThru
+          Start-Sleep -Seconds 5
+          if ($process.HasExited) { throw "Windows executable exited before the smoke-test wait completed" }
+          Stop-Process -Id $process.Id -Force
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
