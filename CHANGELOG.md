@@ -1,58 +1,51 @@
 # Changelog
 
-All notable changes to NITREWRITTEN are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+This file records the changes in each NITREWRITTEN release. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-13
 
-### Added
+### added
 
-- ERF V1.0 reader for MOD/HAK/ERF containers, selective resource extraction, and a GFF V3.2 module inspector for module name, ordered haks and custom TLK.
-- `inspect` and `hak-conflicts` CLI commands and GUI tools; duplicate resources report the winning hak according to NWN load priority.
-- Preview-first dependency plans using declared requirements, missing module haks/TLK, and Vault requirements/links. CLI execution requires `--yes`; failed dependency transactions move installed files to `.nwnmods/trash/`.
-- Vault update notifications and confirmed reinstall plans that retain the previous version and downloaded archive in `.nwnmods/trash/`.
-- Shareable JSON packs for active Vault-linked mods and group/profile order. Packs contain no binaries, local paths, author fields or notes.
-- English/Spanish GUI text tables and a persisted language selector; English remains the default.
+The ERF reader lists resources in MOD, HAK, and ERF containers and can read a selected resource. The module inspector reads GFF module metadata, including the module name, ordered hak requirements, and custom TLK. The `inspect` and `hak-conflicts` commands and GUI tools report module requirements and duplicate hak resources, including the hak that wins by load priority.
 
-### Changed
+Dependency plans combine declared requirements, missing module haks or TLK files, and requirements found in Vault project details. Plans are shown before installation; CLI execution requires `--yes`. Failed dependency installs roll back the files installed during that operation.
 
-- Vault catalog rows include normalized `Updated` dates where their precision can be interpreted; ambiguous relative month/year values are omitted rather than guessed.
-- Vault project pages and images use bounded, same-host HTTPS requests serialized with a minimum 0.3-second interval.
-- Application version updated to 1.1.0.
+The app can check Vault-linked mods for newer update dates and prepare a confirmed reinstall. It also exports and imports JSON packs containing Vault project references and group/profile layout, without mod binaries or local paths. The GUI language selector supports English and Spanish, with English as the default.
 
-## [1.0.2] - Unreleased
+### changed
 
-### Changed
+Vault catalog rows now include normalized `Updated` dates when the source provides a date that can be interpreted. Relative month or year values remain unset when they are ambiguous. Vault project and image requests are limited to HTTPS on the Vault host and run in series with a minimum interval.
 
-- Vault: no se guarda en caché un catálogo incompleto; se muestra progreso y aviso.
-- Vault: el detalle usa el autor del catálogo cuando el valor parseado falta.
-- Application version updated to 1.0.2.
+The application version is 1.1.0.
 
-## [1.0.1] - Unreleased
+## [1.0.2] - 2026-12-13
 
-### Added
+### changed
 
-- MIT license, security reporting policy, contributor guide, and bug/feature issue templates.
-- Monthly Dependabot updates and Ruff checks in CI.
-- Windows executable and packaged CLI smoke checks in CI.
+The Vault catalog now reports progress and warns when results are incomplete. Incomplete results are not saved as a complete cache. In project details, the author from the catalog is used when the parsed author is missing.
 
-### Changed
+The application version is 1.0.2.
 
-- Application version updated to 1.0.1.
-- PyInstaller moved to the development requirements; build workflows continue to install it explicitly.
+## [1.0.1] - 2026-12-13
+
+### added
+
+The repository gained an MIT license, a security reporting policy, contributor instructions, and bug and feature request templates. CI now runs Ruff and includes Windows executable and CLI smoke checks. Dependabot checks GitHub Actions and Python dependencies monthly.
+
+### changed
+
+PyInstaller moved to the development requirements; release builds continue to install it explicitly. The application version is 1.0.1.
 
 ## [1.0] - 2026-12-13
 
-### Added
+### added
 
-- Basic mode with a minimal Install / Play / Quit launcher.
-- CLI parity for application operations, including cleanup and profile save/apply.
-- GUI and CLI reporting for files skipped during installation without `--force`.
+Basic mode provides an Install, Play, and Quit launcher. The CLI covers the app's library operations, including cleanup and profile save/apply. The GUI and CLI report files skipped during installation when `--force` is not used.
 
-### Changed
+### changed
 
-- Archive extraction now stages files in a temporary directory, enforces per-file and total size limits, and moves files to the destination only after validation.
+Archive extraction stages files in a temporary directory, checks per-file and total size limits, and moves files to the destination only after validation.
 
-### Fixed
+### fixed
 
-- Settings saves reload configuration from disk, preserving splash settings changed through other paths.
-- Profile and mod actions report success only when the operation completes; profile errors are shown rather than treated as success.
+Settings saves reload configuration from disk so splash settings changed elsewhere are preserved. Profile and mod actions report success only when the operation completes, and profile errors are shown instead of being reported as success.

@@ -1,179 +1,82 @@
-![NITREWRITTEN Banner](resources/banner-readme-v2.png)
-
 # NITREWRITTEN
-### The definitive Mod Manager for Neverwinter Nights
+NITREWRITTEN is a mod manager for Neverwinter Nights: Enhanced Edition and Diamond on Linux and Windows. I maintain it as a one-person project inspired by [NIT](https://neverwintervault.org/project/nwn1/other/tool/neverwinter-nights-mod-installer-tool-nit) by Surazal. It is independent and is not affiliated with NIT or its creator, Beamdog, BioWare, or Wizards of the Coast.
 
-NITREWRITTEN was created with a single purpose, to give Linux users a reliable, modern mod manager for Neverwinter Nights (Enhanced Edition and Diamond). It runs natively on Linux and is also available for Windows.
+NIT is a Windows-only tool. I started this project to have a native option for Linux; it also runs on Windows.
 
-Built with a focus on simplicity and reliability, it keeps your game clean while offering advanced features for power users.
+## what it does
 
----
+NITREWRITTEN installs and manages NWN mods, compares overlapping files, and lets you save and apply profiles. Removing a managed mod moves its files to `.nwnmods/trash/`; cleanup previews unmanaged files and moves them there instead of deleting them. Save and character folders are protected during cleanup.
 
-## 1. KEY FEATURES
+The Vault tab browses and searches the Neverwinter Vault catalog. The module inspector reads module metadata and lists its ordered hak requirements and custom TLK. HAK analysis reports duplicate resources and which hak takes priority. Dependency plans combine declared mod requirements, missing module content, and Vault project requirements. They are shown before installation, and execution requires confirmation.
 
-1. **Streamlined Installation**: Drop any archive (.zip, .7z, .rar, .tar.gz) or individual game file (.hak, .tlk, .mod) and let the manager handle the directory structure automatically. 7-Zip is bundled — no external tools needed.
-2. **Neverwinter Vault Integration**: Browse, search, and download thousands of projects directly within the app, complete with images and detailed descriptions.
-3. **Advanced Conflict Engine**: Identify overlapping files between different mods to prevent game instability and ensure the correct content loads.
-4. **Safe Clean Up**: Preview and move unmanaged files to a recovery folder (`.nwnmods/trash/`). Files are moved to trash rather than permanently deleted. Saves and characters are protected by default.
-5. **Dark Mode & Modern UI**: A clean, responsive interface with full support for Dark Mode.
-6. **Robust Backup System**: One-click character and save-game backups.
-7. **Multi-Platform Native Performance**: Native Linux support (AppImage) plus Windows executable.
-8. **Module Inspector**: Read MOD/HAK/ERF resources and inspect module metadata, required haks and custom TLK.
-9. **HAK Conflict Analysis**: Find duplicate resources and see which hak has priority.
+For installed Vault projects, the app can report newer update dates and prepare a reinstall plan. It does not update mods on its own, and it keeps the previous version in trash. Shareable JSON packs carry Vault project references and group/profile layout, not mod files or local paths. The GUI text can be set to English or Spanish in Settings; English is the default.
 
-### Additional features
+Version 1.1.0 added several areas that had not been part of earlier releases. Most tests for the new module and dependency features use synthetic files, and the Vault tests use mocked responses. Reports based on real modules and mods are especially useful.
 
-- **Save manager per mod**: switch, archive and restore save folders without ever deleting them.
-- **Dependencies**: declare `requires` between mods; enable/disable checks them (`--force` to override).
-- **Adopt existing installs**: register files you installed by hand, snapshot the original game files and restore them later.
-- **Mod metadata**: notes, rating, author, version and Vault URL per mod, with search.
-- **Groups**: organize mods into groups and enable/disable them together.
-- **BIK to WBM conversion**: converts BIK movies for Enhanced Edition using FFmpeg (optional).
-- **Steam Workshop**: detect and import EE Workshop subscriptions.
-- **Export / import**: share individual mods or whole profiles as files.
-- **Folder aliases**: redirect content folders (e.g. `hak`) to custom locations.
-- **Per-installation settings**: separate preferences per detected game installation.
-- **Character explorer & portraits**: browse `localvault` characters and portraits.
-- **Playtime log**: tracks your play time per mod (recovered after a crash).
-- **NWN log review**: after launching the game, errors found in the NWN log are reported.
-- **Game start screen**: change the NWN:EE main menu background (`gui_pre_bknd3`) from Settings; the previous image is always kept in `.nwnmods/trash/`.
-- **App splash screen**: optional image shown while the app starts (configure it in Settings or with the `splash` command).
-- **Basic mode**: a minimal Install / Play / Quit launcher (switch to Advanced anytime).
-- **Dependency planning**: preview `requires`, missing module content and Vault-linked requirements before installing; explicit confirmation is required to execute.
-- **Vault updates**: compare installed Vault projects with their `Updated` dates and reinstall only after confirmation, keeping the previous version in trash.
-- **Shareable mod packs**: export/import Vault URLs, versions, and group/profile order as JSON without binaries or local paths.
-- **Languages**: choose English or Spanish in Settings; English is the default.
+## screenshots
 
----
+![Vault browser](docs/screenshots/vault-browser.png)
 
-## Screenshots
+![Mod management](docs/screenshots/mod-management.png)
 
-### Neverwinter Vault browser
+![Profiles](docs/screenshots/profiles.png)
 
-![Vault browser with project search results and selected project details](docs/screenshots/vault-browser.png)
+## download and installation
 
-### Mod management
+The current release is [1.1.0](https://github.com/soulh34rt/NITREWRITTEN/releases/tag/1.1.0). The Linux download is `NITREWRITTEN-x86_64.AppImage`; make it executable with `chmod +x NITREWRITTEN-x86_64.AppImage` and run it. The Windows download is `NITREWRITTEN.exe`. It is not signed, so SmartScreen may show a warning. Choose More info, then Run anyway. SHA-256 values for the release assets are available on each release page.
 
-![Mod management view showing an active mod and its installation source](docs/screenshots/mod-management.png)
+## developer setup
 
-### Profiles
+The project requires Python 3.10 or later. On Linux, install `python3-tk` before running the GUI. Clone the repository, create a virtual environment, activate it, and install the development requirements:
 
-![Profiles view for saving and switching between sets of active mods](docs/screenshots/profiles.png)
+```sh
+git clone https://github.com/soulh34rt/NITREWRITTEN.git
+cd NITREWRITTEN
+python -m venv .venv
+```
 
----
+On Linux, activate the environment with `source .venv/bin/activate`. In Windows PowerShell, use `.venv\Scripts\Activate.ps1`. Then run:
 
-## 2. QUICK START
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+ruff check .
+python -m nwnmods
+```
 
-### Linux Users (AppImage)
-1. Download `NITREWRITTEN-x86_64.AppImage` from the [Releases](https://github.com/soulh34rt/NITREWRITTEN/releases) page.
-2. Make it executable: `chmod +x NITREWRITTEN-x86_64.AppImage`.
-3. Run it. No installation required.
+`python nwnmods.py` starts the same application as `python -m nwnmods`. The application code is in the `nwnmods` package; `nwnmods.py` is an entry point.
 
-### Windows Users
-1. Download `NITREWRITTEN.exe` from the [Releases](https://github.com/soulh34rt/NITREWRITTEN/releases) page.
-2. Run the executable. No installation required.
+## command line
 
-The `.exe` is not signed, so Windows SmartScreen may show a warning. Choose **More info → Run anyway** to continue. SHA-256 digests for release assets can be verified on each release page.
+The current parser exposes 46 top-level commands. Some commands, such as `workshop`, `alias`, and `group`, have subcommands. Run `python -m nwnmods --help` or use `--help` on a command for its arguments.
 
----
+| command | what it does |
+| --- | --- |
+| `gui`, `detect`, `about` | Open the GUI, find game installations, or show version and credits. |
+| `install`, `enable`, `disable`, `remove` | Install and manage mods. Dependency installs preview by default; `--yes` executes the plan. |
+| `inspect`, `hak-conflicts`, `deps` | Inspect a module, compare hak resources, or preview dependencies. |
+| `updates`, `update` | List Vault update dates or preview an update; `--yes` confirms installation. |
+| `export-pack`, `import-pack` | Export or preview importing a shareable JSON pack. |
+| `list`, `conflicts`, `search` | Browse the installed library and its file conflicts. |
+| `backup`, `restore`, `launch`, `playtime` | Back up or restore game data, launch NWN, and view playtime. |
+| `adopt`, `snapshot`, `restore-original`, `changed`, `unmanaged`, `cleanup` | Track existing files and preview or move unmanaged files to trash. |
+| `profile-save`, `profile-apply`, `group` | Save and apply profiles or manage mod groups. |
+| `note`, `rate`, `meta` | View or edit mod metadata. |
+| `saves`, `chars`, `portraits` | Manage save sets or browse characters and portraits. |
+| `startscreen`, `splash` | View or change the game start screen and app splash screen. |
+| `workshop list`, `workshop import` | List or import Steam Workshop items. |
+| `convert-bik` | Convert BIK movies to WBM with FFmpeg. |
+| `export`, `import`, `export-profile`, `import-profile` | Export or import mods and profiles. |
+| `alias`, `extmap` | Manage folder aliases or view and reset the extension map. |
 
-## 3. DEVELOPER SETUP (Source Code)
+## contributing and security
 
-If you prefer to run from source or contribute:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and test instructions. Report security issues using the process in [SECURITY.md](SECURITY.md).
 
-1. Clone the repository.
-2. On Linux, install `python3-tk` first (for Debian/Ubuntu: `sudo apt install python3-tk`). Install development dependencies:
-   ```bash
-   pip install -r requirements-dev.txt
-   ```
-3. Run the tests and linter:
-   ```bash
-   python -m pytest -q
-   ruff check .
-   ```
-4. Launch the application:
-   ```bash
-   python nwnmods.py
-   ```
+## credits
 
-### Architecture
+The Neverwinter Vault provides the project catalog and images shown in the Vault tab. 7-Zip is used for archive extraction; optional external tools include `unrar` for RAR archives and FFmpeg for BIK-to-WBM conversion. These tools keep their own licenses. See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for third-party license information.
 
-The application logic lives entirely in the `nwnmods` package (`config`, `detection`,
-`files`, `erf`, `vault`, `library`, `dependencies`, `updates`, `packs`, `texts`, `gui`, `cli`). `nwnmods.py` is a thin entry-point
-wrapper that calls `nwnmods.cli.main`; `python -m nwnmods` works the same way.
-The migration from the original monolith is complete; see
-`docs/MODULE_SPLIT.md` for the module breakdown.
----
+## license
 
-## 4. COMMAND LINE INTERFACE
-
-Everything the GUI does is also available from the terminal, 46 commands in total (`python nwnmods.py <command>` or `python -m nwnmods <command>`):
-
-| Command | Description |
-|---------|-------------|
-| `gui` | Launch the graphical interface (default) |
-| `detect` | Show detected game installations |
-| `about` | Show version, author and third-party credits |
-| `install <archive-or-project-url>` | Install a mod (`--name`, `--force`, `--with-deps`, `--file-url`; dependency mode previews by default, add `--yes` to execute) |
-| `inspect <module.mod>` | Inspect module name and required haks/TLK, with installation status |
-| `hak-conflicts <module|hak...>` | List duplicate `(resref, type)` resources and the winning hak |
-| `deps <mod>` | Preview a mod's declared, module, and Vault-description dependencies |
-| `updates` | List installed Vault projects with newer update dates |
-| `update <mod>` | Preview an update; add `--yes` to reinstall with a backup in trash |
-| `export-pack <name>` | Export active Vault-linked mods and group/profile order as JSON |
-| `import-pack <file>` | Preview a pack import; add `--yes` to install and restore its layout |
-| `enable` / `disable` / `remove` | Manage installed mods (`--force` bypasses dependency checks) |
-| `list` / `conflicts` / `search` | Inspect the library |
-| `backup` / `restore` | Backup and restore saves, characters and vaults |
-| `launch` | Start the game (records playtime) |
-| `adopt` / `snapshot` / `restore-original` / `changed` / `unmanaged` | Manage pre-existing installs and the original snapshot |
-| `cleanup` | Preview unmanaged files; `--yes` moves them to `.nwnmods/trash/` (saves, localvault, servervault and dmvault are never touched) |
-| `profile-save <name>` / `profile-apply <name>` | Save the currently active mod set as a profile, or apply a saved one |
-| `note` / `rate` / `meta` | Edit mod metadata |
-| `group` | Create and manage mod groups |
-| `saves` | List, switch, archive or restore save sets per mod |
-| `startscreen` | Show, set or restore the game start screen (`status`, `set <image>`, `restore`) |
-| `splash` | Configure the app splash screen (`status`, `set <image>`, `ms <n>`, `off`) |
-| `chars` / `portraits` | Browse characters and portraits |
-| `playtime` | Show playtime report per mod |
-| `workshop list` / `workshop import` | Steam Workshop items (EE) |
-| `convert-bik` | Convert BIK movies to WBM (requires FFmpeg) |
-| `export` / `import` | Export or import a mod as a file |
-| `export-profile` / `import-profile` | Export or import a profile |
-| `alias` | Manage folder aliases |
-| `extmap` | Show or reset the extension map |
-
-Use `--help` on any command for details.
-
----
-
-## 5. CONTRIBUTING
-
-Contributions are welcome! If you find a bug or have a feature request, please open an issue or submit a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [License](#license).
-
----
-
-*NITREWRITTEN is an independent project and is not affiliated with Beamdog, Bioware or Wizards of the Coast.*
-
-## Credits & Licenses
-
-- 7-Zip is used for archive extraction (LGPL). See `resources/tools/License.txt`.
-- 7-Zip homepage: https://www.7-zip.org/
-- unRAR: optional `.rar` extraction via the external `unrar` command-line tool (not bundled).
-- FFmpeg: optional BIK to WBM conversion for the Enhanced Edition (not bundled; install separately).
-- Neverwinter Vault (https://neverwintervault.org/) is the source of the project catalog and images shown in the Vault tab.
-- NIT (Neverwinter Nights Mod Installer Tool) by Surazal is the original tool that inspired this project: https://neverwintervault.org/project/nwn1/other/tool/neverwinter-nights-mod-installer-tool-nit
-- Full third-party license texts: see [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
-
-### About
-
-**NITREWRITTEN** — The definitive Mod Manager for Neverwinter Nights.
-Made by **ada_dev**. Repository: https://github.com/soulh34rt/NITREWRITTEN
-
-Run `nwnmods about` (or `nwnmods --version`) for the same information from the CLI, or use the **About** button in Settings.
-
-*Neverwinter Nights is a trademark of Wizards of the Coast. NITREWRITTEN is an independent project and is not affiliated with Beamdog, Bioware or Wizards of the Coast.*
-
-## License
-
-NITREWRITTEN is licensed under the [MIT License](LICENSE). Third-party tools and libraries, including 7-Zip, retain their own licenses; see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+NITREWRITTEN is licensed under the [MIT License](LICENSE). Licenses for third-party tools and libraries, including 7-Zip, remain in effect; see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
