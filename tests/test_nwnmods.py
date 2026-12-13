@@ -815,16 +815,18 @@ def test_cli_about_and_version(tmp_path):
     env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
     env["HOME"] = str(tmp_path / "home")
 
-    r = subprocess.run([sys.executable, str(root / "nwnmods.py"), "--version"],
-                       cwd=root, capture_output=True, text=True, env=env)
-    assert r.returncode == 0, r.stderr
-    assert f"nwnmods {nwnmods.VERSION}" in r.stdout
+    assert nwnmods.VERSION == "1.0.1"
+    for cmd in ([sys.executable, str(root / "nwnmods.py"), "--version"],
+                [sys.executable, "-m", "nwnmods", "--version"]):
+        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stderr
+        assert f"nwnmods {nwnmods.VERSION}" in r.stdout
 
     for cmd in ([sys.executable, str(root / "nwnmods.py"), "about"],
                 [sys.executable, "-m", "nwnmods", "about"]):
         r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, env=env)
         assert r.returncode == 0, r.stderr
-        assert "NITREWRITTEN 1.0" in r.stdout
+        assert f"NITREWRITTEN {nwnmods.VERSION}" in r.stdout
         assert "Made by ada_dev" in r.stdout
         assert nwnmods.REPO_URL in r.stdout
         assert "Surazal" in r.stdout

@@ -5,6 +5,7 @@ on:
     tags:
       - 'v*'
       - '1.0'
+      - '1.0.1'
   workflow_dispatch:
 
 permissions:
