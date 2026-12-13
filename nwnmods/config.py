@@ -36,6 +36,28 @@ def save_cfg(c: dict):
     tmp.replace(CFG)
 
 
+def update_settings(lowercase, policy, dark_mode, convert_bik, basic_mode, splash_enabled=None, game_root=None) -> dict:
+    """Persist the Settings tab fields on top of the config currently on disk.
+
+    The config is re-read first so that values changed through other paths (splash image,
+    start screen, manual folders...) are never overwritten by a stale in-memory copy.
+    Returns the freshly saved config.
+    """
+    cfg = load_cfg()
+    cfg["lowercase"], cfg["policy"] = lowercase, policy
+    cfg["dark_mode"] = dark_mode
+    cfg["convert_bik"] = convert_bik
+    set_basic_mode(cfg, basic_mode)
+    if splash_enabled is not None:
+        cfg["splash_enabled"] = bool(splash_enabled)
+    if game_root is not None:
+        ip = cfg.setdefault("installations", {}).setdefault(str(game_root), {})
+        ip["lowercase"] = lowercase
+        ip["policy"] = policy
+    save_cfg(cfg)
+    return cfg
+
+
 def basic_mode_enabled(cfg: dict) -> bool:
     """Initial value for the Basic mode checkbox: always what the config says."""
     return bool(cfg.get("basic_mode", False))

@@ -775,17 +775,12 @@ def run_gui(initial_user=None):
                 self.configure(cursor="")
 
         def save_settings(self):
-            self.cfg["lowercase"], self.cfg["policy"] = self.v_lower.get(), self.v_policy.get()
-            self.cfg["dark_mode"] = self.v_dark.get()
-            self.cfg["convert_bik"] = self.v_convert_bik.get()
-            _config.set_basic_mode(self.cfg, self.v_basic.get())
-            if hasattr(self, "v_splash"):
-                self.cfg["splash_enabled"] = bool(self.v_splash.get())
-            if self.game is not None:
-                ip = self.cfg.setdefault("installations", {}).setdefault(str(self.game.root), {})
-                ip["lowercase"] = self.v_lower.get()
-                ip["policy"] = self.v_policy.get()
-            save_cfg(self.cfg)
+            # re-read from disk and apply only the Settings tab fields (see config.update_settings)
+            self.cfg = _config.update_settings(
+                self.v_lower.get(), self.v_policy.get(), self.v_dark.get(), self.v_convert_bik.get(),
+                self.v_basic.get(),
+                splash_enabled=self.v_splash.get() if hasattr(self, "v_splash") else None,
+                game_root=self.game.root if self.game is not None else None)
             self._apply_theme()
 
         # ---- NWN start screen + app splash (Settings)

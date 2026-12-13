@@ -1184,6 +1184,45 @@ def test_set_basic_mode_stores_a_real_bool_and_keeps_other_settings():
     assert config.basic_mode_enabled({}) is False
 
 
+# --------------------------------------------------------------------------- save_settings re-reads the config
+
+def test_update_settings_keeps_values_changed_through_other_paths(tmp_path, monkeypatch):
+    from nwnmods import config
+    monkeypatch.setattr(config, "CFG", tmp_path / "config.json")
+    stale = config.load_cfg()                      # what the GUI held in memory at startup
+    assert stale["splash_image"] is None
+    # splash chosen through the splash dialog (writes straight to disk)
+    other = config.load_cfg()
+    other["splash_image"] = "/img/splash.png"
+    other["splash_ms"] = 3500
+    other["manual"] = [{"root": "/games/nwn", "edition": "Diamond"}]
+    config.save_cfg(other)
+    # the Settings tab saves with its own (unrelated) fields
+    out = config.update_settings(False, "skip", True, False, True, splash_enabled=None, game_root="/games/nwn")
+    disk = config.load_cfg()
+    assert disk == out
+    assert disk["splash_image"] == "/img/splash.png" and disk["splash_ms"] == 3500
+    assert disk["manual"] == [{"root": "/games/nwn", "edition": "Diamond"}]
+    assert (disk["lowercase"], disk["policy"], disk["dark_mode"], disk["convert_bik"], disk["basic_mode"]) == \
+        (False, "skip", True, False, True)
+    assert disk["installations"]["/games/nwn"] == {"lowercase": False, "policy": "skip"}
+
+
+def test_update_settings_applies_splash_checkbox_only_when_present(tmp_path, monkeypatch):
+    from nwnmods import config
+    monkeypatch.setattr(config, "CFG", tmp_path / "config.json")
+    config.save_cfg({**config.load_cfg(), "splash_enabled": True})
+    assert config.update_settings(True, "ask", False, True, False)["splash_enabled"] is True
+    assert config.update_settings(True, "ask", False, True, False, splash_enabled=False)["splash_enabled"] is False
+
+
+def test_gui_save_settings_goes_through_update_settings():
+    src = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+    body = src.split("def save_settings(self):", 1)[1].split("\n        def ", 1)[0]
+    assert "update_settings(" in body
+    assert "save_cfg(self.cfg)" not in body
+
+
 # --------------------------------------------------------------------------- skipped files are reported
 
 def _conflicting_mods(tmp_path, shared=3):
