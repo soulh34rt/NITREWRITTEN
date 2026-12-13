@@ -2,6 +2,23 @@
 
 All notable changes to NITREWRITTEN are documented here. This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0] - Unreleased
+
+### Added
+
+- ERF V1.0 reader for MOD/HAK/ERF containers, selective resource extraction, and a GFF V3.2 module inspector for module name, ordered haks and custom TLK.
+- `inspect` and `hak-conflicts` CLI commands and GUI tools; duplicate resources report the winning hak according to NWN load priority.
+- Preview-first dependency plans using declared requirements, missing module haks/TLK, and Vault requirements/links. CLI execution requires `--yes`; failed dependency transactions move installed files to `.nwnmods/trash/`.
+- Vault update notifications and confirmed reinstall plans that retain the previous version and downloaded archive in `.nwnmods/trash/`.
+- Shareable JSON packs for active Vault-linked mods and group/profile order. Packs contain no binaries, local paths, author fields or notes.
+- English/Spanish GUI text tables and a persisted language selector; English remains the default.
+
+### Changed
+
+- Vault catalog rows include normalized `Updated` dates where their precision can be interpreted; ambiguous relative month/year values are omitted rather than guessed.
+- Vault project pages and images use bounded, same-host HTTPS requests serialized with a minimum 0.3-second interval.
+- Application version updated to 1.1.0.
+
 ## [1.0.2] - Unreleased
 
 ### Changed
