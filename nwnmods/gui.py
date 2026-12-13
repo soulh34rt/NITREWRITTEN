@@ -109,6 +109,15 @@ def _ask_conflict(policy, conf):
     return "overwrite" if r else ("skip" if r is False else "cancel")
 
 
+def apply_profile_safe(lib, name, on_conflict=None):
+    """Apply a profile; returns None on success or the error message (e.g. profile not found)."""
+    try:
+        lib.apply_profile(name, on_conflict)
+    except Err as e:
+        return str(e)
+    return None
+
+
 def basic_install(paths, cfg, on_conflict=None, games=None):
     """Install `paths` into the preferred installation without needing the full GUI.
 
@@ -1439,8 +1448,13 @@ def run_gui(initial_user=None):
         
         def prof_apply(self):
             n = self.prof_name()
-            if n:
-                self.guard(self.lib.apply_profile, n, self.ask_conflict)
+            if n and self._need_lib():
+                err = self.guard(apply_profile_safe, self.lib, n, self.ask_conflict)
+                if err:
+                    self.log(f"\u2718 {err}")
+                    messagebox.showerror("NWN Mod Manager", err)
+                    self.refresh_profiles()
+                    return
                 self.log(f"Profile applied: {n}")
                 self.refresh_all()
 

@@ -1223,6 +1223,41 @@ def test_gui_save_settings_goes_through_update_settings():
     assert "save_cfg(self.cfg)" not in body
 
 
+# --------------------------------------------------------------------------- apply_profile errors never crash the GUI
+
+def test_apply_profile_safe_returns_message_for_missing_profile(lib):
+    from nwnmods import gui
+    msg = gui.apply_profile_safe(lib, "nope")
+    assert msg == "Profile 'nope' not found."
+
+
+def test_apply_profile_safe_returns_none_on_success(lib):
+    from nwnmods import gui
+    lib.save_profile("empty")
+    assert gui.apply_profile_safe(lib, "empty", lambda c: "overwrite") is None
+
+
+def test_gui_prof_apply_reports_error_instead_of_claiming_success():
+    src = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+    body = src.split("def prof_apply(self):", 1)[1].split("\n        def ", 1)[0]
+    assert "apply_profile_safe" in body and "showerror" in body
+    assert body.index("showerror") < body.index("Profile applied")
+
+
+def test_gui_has_no_unguarded_apply_profile_calls():
+    src = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+    calls = [ln for ln in src.splitlines() if "apply_profile(" in ln and "def " not in ln]
+    assert calls == ["        lib.apply_profile(name, on_conflict)"]
+
+
+def test_cli_profile_apply_missing_profile_exits_with_message(user_dir, monkeypatch):
+    from nwnmods import files
+    monkeypatch.setattr(files, "setup_7zip", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as ei:
+        nwnmods.main(["--user", str(user_dir), "profile-apply", "nope"])
+    assert "Profile 'nope' not found." in str(ei.value)
+
+
 # --------------------------------------------------------------------------- skipped files are reported
 
 def _conflicting_mods(tmp_path, shared=3):
