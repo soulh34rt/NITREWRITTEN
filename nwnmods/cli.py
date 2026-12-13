@@ -5,7 +5,7 @@ from pathlib import Path
 from ._common import Err, VERSION, about_text, skipped_report
 from .config import load_cfg, save_cfg
 from .detection import Game, detect_all, launch, steam_workshop_items
-from .erf import inspect_module, module_requirements
+from .erf import hak_conflicts, inspect_module, module_requirements
 from .gui import run_gui
 from .library import Library
 
@@ -35,6 +35,8 @@ def cli(argv):
     i.add_argument("--keep-case", action="store_true")
     ins = sp.add_parser("inspect", help="inspect a module's name and hak/TLK requirements")
     ins.add_argument("file", metavar="module.mod")
+    hc = sp.add_parser("hak-conflicts", help="show resource conflicts between module haks")
+    hc.add_argument("items", nargs="+", metavar="module-or-hak")
     for c in ("enable", "disable", "remove"):
         p = sp.add_parser(c)
         p.add_argument("name")
@@ -119,6 +121,27 @@ def cli(argv):
     if a.cmd == "detect":
         for n, g in enumerate(detect_all()):
             print(f"[{n}] {g.label}\n     data: {g.user}")
+        return
+    if a.cmd == "hak-conflicts":
+        direct_haks = all(Path(item).suffix.casefold() == ".hak" and Path(item).is_file() for item in a.items)
+        if direct_haks:
+            user_dir, aliases = None, None
+        else:
+            g = pick(a)
+            user_dir, aliases = g.user, load_cfg().get("folder_aliases")
+        result = hak_conflicts(a.items, user_dir, aliases)
+        print("HAK resource summary (first listed hak wins):")
+        for hak in result["haks"]:
+            print(f"{hak['name']}: {hak['resources']} resources, won {hak['conflicts_won']}, "
+                  f"shadowed {hak['conflicts_lost']}")
+        if result["conflicts"]:
+            print("Duplicate resources:")
+            for conflict in result["conflicts"]:
+                shadowed = ", ".join(conflict["shadowed"])
+                print(f"{conflict['resref']} (type {conflict['restype']}): {conflict['winner']} wins; "
+                      f"shadowed: {shadowed}")
+        else:
+            print("No duplicated resources found.")
         return
     g = pick(a)
     if a.cmd == "inspect":

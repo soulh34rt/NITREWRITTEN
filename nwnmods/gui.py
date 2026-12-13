@@ -22,7 +22,7 @@ from ._common import (AUTHOR, Err, REPO_URL, STATE_COLORS, STATE_LABELS, STATE_S
                       SYS, VERSION, conflict_partners, mod_state, skipped_report)
 from .detection import (Game, classify, detect_all, launch, launch_preferred,
                         open_path, select_game)
-from .erf import inspect_module, module_requirements
+from .erf import hak_conflicts, inspect_module, module_requirements
 from .files import CONTENT_DIRS, download, fetch_bytes, setup_7zip
 from .library import Library
 from .vault import VAULT_GAMES, _author_is_valid, http_get, parse_project, vault_catalog
@@ -36,6 +36,20 @@ def _vault_fields_with_author(fields, item):
         if _author_is_valid(author):
             result["Author"] = author
     return result
+
+
+def _sort_treeview(tree, column, descending=False):
+    def sort_key(item):
+        value = tree.set(item, column)
+        try:
+            return 0, float(value)
+        except (TypeError, ValueError):
+            return 1, str(value).casefold()
+
+    items = sorted(tree.get_children(""), key=sort_key, reverse=descending)
+    for index, item in enumerate(items):
+        tree.move(item, "", index)
+    tree.heading(column, command=lambda: _sort_treeview(tree, column, not descending))
 
 
 def load_cfg():
@@ -627,6 +641,7 @@ def run_gui(initial_user=None):
             self.q_cont.trace_add("write", lambda *a: self.refresh_content())
             
             ttk.Button(f, text="Inspect Module...", command=self.inspect_module_ui).pack(side="left", padx=2)
+            ttk.Button(f, text="HAK Conflicts...", command=self.hak_conflicts_ui).pack(side="left", padx=2)
             ttk.Button(f, text="Clean Up", command=self.do_cleanup).pack(side="left", padx=2)
             
             self.lbl_cont = ttk.Label(f, style="Secondary.TLabel")
@@ -1077,6 +1092,52 @@ def run_gui(initial_user=None):
                 lines.append("No haks or custom TLK required.")
             self._text_window("Module Inspector", "\n".join(lines))
             self.log(f"Inspected module: {info['name']}")
+
+        def hak_conflicts_ui(self):
+            if not self._need_lib():
+                return
+            paths = filedialog.askopenfilenames(
+                title="Select a module or HAK files",
+                filetypes=[("NWN Modules and HAKs", "*.mod *.hak"), ("All files", "*.*")])
+            if not paths:
+                return
+            items = paths[0] if len(paths) == 1 and Path(paths[0]).suffix.casefold() == ".mod" else paths
+            result = self.guard(hak_conflicts, items, self.lib.user, self.lib._aliases())
+            if result is not None:
+                self._hak_conflicts_window(result)
+
+        def _hak_conflicts_window(self, result):
+            window = tk.Toplevel(self)
+            window.title("HAK Resource Conflicts")
+            window.geometry("1100x580")
+            ttk.Label(window, text="The first listed hak wins when resources are duplicated.",
+                      style="Secondary.TLabel").pack(anchor="w", padx=8, pady=6)
+            panes = ttk.Panedwindow(window, orient="horizontal")
+            panes.pack(fill="both", expand=True, padx=6, pady=6)
+            summary_frame = ttk.Frame(panes)
+            details_frame = ttk.Frame(panes)
+            panes.add(summary_frame, weight=1)
+            panes.add(details_frame, weight=2)
+            ttk.Label(summary_frame, text="HAK summary").pack(anchor="w")
+            summary_cols = ("hak", "resources", "won", "shadowed")
+            summary = self._tree(summary_frame, summary_cols, (170, 80, 75, 85))
+            for column, title in zip(summary_cols, ("HAK", "Resources", "Won", "Shadowed")):
+                summary.heading(column, text=title, command=lambda c=column: _sort_treeview(summary, c))
+            for hak in result["haks"]:
+                summary.insert("", "end", values=(hak["name"], hak["resources"],
+                                                    hak["conflicts_won"], hak["conflicts_lost"]))
+
+            ttk.Label(details_frame, text="Duplicate resources").pack(anchor="w")
+            detail_cols = ("resref", "restype", "winner", "shadowed")
+            details = self._tree(details_frame, detail_cols, (180, 80, 150, 260))
+            for column, title in zip(detail_cols, ("ResRef", "Type", "Winner", "Shadowed by")):
+                details.heading(column, text=title, command=lambda c=column: _sort_treeview(details, c))
+            for conflict in result["conflicts"]:
+                details.insert("", "end", values=(conflict["resref"], conflict["restype"],
+                                                    conflict["winner"], ", ".join(conflict["shadowed"])))
+            if not result["conflicts"]:
+                ttk.Label(details_frame, text="No duplicated resources found.",
+                          style="Secondary.TLabel").pack(anchor="w", pady=5)
 
         def install_dir(self):
             if self._need_lib():

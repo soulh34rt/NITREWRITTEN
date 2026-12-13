@@ -5,7 +5,8 @@ import pytest
 
 import nwnmods
 from nwnmods import Err, config as config_module
-from nwnmods.erf import ErfArchive, inspect_module, module_requirements
+from nwnmods.erf import ErfArchive, hak_conflicts, inspect_module, module_requirements
+from nwnmods.gui import _sort_treeview
 
 
 def build_erf(entries=(), file_type=b"MOD ", version=b"V1.0"):
@@ -400,3 +401,134 @@ def test_gui_exposes_module_inspector_button_and_report(tmp_path):
     assert 'text="Inspect Module...", command=self.inspect_module_ui' in source
     assert "def inspect_module_ui(self):" in source
     assert "Module requirements" in source
+
+
+def build_hak(tmp_path, name, entries):
+    path = tmp_path / f"{name}.hak"
+    path.write_bytes(build_erf(entries, file_type=b"HAK "))
+    return path
+
+
+def test_hak_conflicts_first_hak_wins_in_both_input_orders(tmp_path, monkeypatch):
+    from nwnmods.erf import ErfArchive as archive_type
+
+    first = build_hak(tmp_path, "first", [("shared", 2012, b"one"), ("oneonly", 10, b"1")])
+    second = build_hak(tmp_path, "second", [("shared", 2012, b"two"), ("twoonly", 10, b"2")])
+    monkeypatch.setattr(archive_type, "extract_resource",
+                        lambda *args, **kwargs: pytest.fail("hak payload must not be extracted"))
+
+    forward = hak_conflicts([first, second])
+    reverse = hak_conflicts([second, first])
+
+    assert forward["conflicts"] == [{
+        "resref": "shared", "restype": 2012, "winner": "first", "owners": ["first", "second"],
+        "shadowed": ["second"],
+    }]
+    assert reverse["conflicts"] == [{
+        "resref": "shared", "restype": 2012, "winner": "second", "owners": ["second", "first"],
+        "shadowed": ["first"],
+    }]
+    assert forward["haks"] == [
+        {"name": "first", "resources": 2, "conflicts_won": 1, "conflicts_lost": 0},
+        {"name": "second", "resources": 2, "conflicts_won": 0, "conflicts_lost": 1},
+    ]
+
+
+def test_hak_conflicts_reports_no_overlap(tmp_path):
+    first = build_hak(tmp_path, "first", [("alpha", 2012, b"one")])
+    second = build_hak(tmp_path, "second", [("beta", 2012, b"two")])
+
+    result = hak_conflicts([first, second])
+
+    assert result["conflicts"] == []
+    assert [hak["resources"] for hak in result["haks"]] == [1, 1]
+
+
+def test_hak_conflicts_accepts_module_path_and_resolves_haks_from_install(tmp_path):
+    user_dir = tmp_path / "user"
+    hak_dir = user_dir / "hak"
+    hak_dir.mkdir(parents=True)
+    build_hak(hak_dir, "first", [("shared", 2012, b"one")])
+    build_hak(hak_dir, "second", [("shared", 2012, b"two")])
+    module = build_module_erf(tmp_path, build_module_gff("Conflict Module", ["first", "second"]))
+
+    result = hak_conflicts(module, user_dir)
+
+    assert result["conflicts"][0]["winner"] == "first"
+    assert result["conflicts"][0]["shadowed"] == ["second"]
+
+
+def test_hak_conflicts_resolves_hak_names_through_aliases(tmp_path):
+    hak_dir = tmp_path / "hak-alias"
+    hak_dir.mkdir()
+    build_hak(hak_dir, "first", [("shared", 2012, b"one")])
+
+    result = hak_conflicts(["first"], tmp_path / "user", {"hak": str(hak_dir)})
+
+    assert result["haks"][0]["name"] == "first"
+    assert result["haks"][0]["resources"] == 1
+
+
+def test_hak_conflicts_rejects_corrupt_hak(tmp_path):
+    corrupt = tmp_path / "broken.hak"
+    corrupt.write_bytes(b"not an ERF container")
+
+    with pytest.raises(Err, match="header|ERF"):
+        hak_conflicts([corrupt])
+
+
+def test_cli_hak_conflicts_reports_winner_for_direct_hak_paths(tmp_path, capsys):
+    first = build_hak(tmp_path, "first", [("shared", 2012, b"one")])
+    second = build_hak(tmp_path, "second", [("shared", 2012, b"two")])
+
+    nwnmods.cli(["hak-conflicts", str(first), str(second)])
+
+    output = capsys.readouterr().out
+    assert "first listed hak wins" in output
+    assert "shared (type 2012): first wins; shadowed: second" in output
+
+
+def test_cli_hak_conflicts_accepts_module_path_and_selected_install(tmp_path, monkeypatch, capsys):
+    user_dir = tmp_path / "user"
+    hak_dir = user_dir / "hak"
+    hak_dir.mkdir(parents=True)
+    build_hak(hak_dir, "first", [("shared", 2012, b"one")])
+    build_hak(hak_dir, "second", [("shared", 2012, b"two")])
+    module = build_module_erf(tmp_path, build_module_gff("Conflict", ["first", "second"]))
+    monkeypatch.setattr(config_module, "CFG", tmp_path / "config.json")
+
+    nwnmods.cli(["--user", str(user_dir), "hak-conflicts", str(module)])
+
+    assert "shared (type 2012): first wins; shadowed: second" in capsys.readouterr().out
+
+
+def test_gui_exposes_sortable_hak_conflict_details():
+    class FakeTree:
+        def __init__(self):
+            self.order = ["b", "a"]
+            self.rows = {"a": {"resref": "alpha"}, "b": {"resref": "beta"}}
+            self.commands = {}
+
+        def get_children(self, _parent=""):
+            return list(self.order)
+
+        def set(self, item, column):
+            return self.rows[item][column]
+
+        def move(self, item, _parent, index):
+            self.order.remove(item)
+            self.order.insert(index, item)
+
+        def heading(self, column, **kwargs):
+            self.commands[column] = kwargs["command"]
+
+    tree = FakeTree()
+    _sort_treeview(tree, "resref")
+    assert tree.order == ["a", "b"]
+    tree.commands["resref"]()
+    assert tree.order == ["b", "a"]
+
+    source = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+    assert 'text="HAK Conflicts...", command=self.hak_conflicts_ui' in source
+    assert "def hak_conflicts_ui(self):" in source
+    assert "Shadowed by" in source

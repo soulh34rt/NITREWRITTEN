@@ -206,6 +206,8 @@ MAX_GFF_DEPTH = 64
 MAX_GFF_NODES = 100_000
 IFO_RESOURCE_TYPE = 2014
 MAX_REQUIREMENT_DIR_ENTRIES = 100_000
+MAX_HAK_FILES = 128
+MAX_HAK_INDEX_RESOURCES = 200_000
 
 
 @dataclass(frozen=True)
@@ -542,8 +544,8 @@ def inspect_module(path):
     return {"name": name.strip(), "haks": haks, "custom_tlk": custom_tlk}
 
 
-def _directory_matches(directory, wanted):
-    found = set()
+def _directory_match_paths(directory, wanted):
+    found = {}
     try:
         with os.scandir(directory) as entries:
             for index, entry in enumerate(entries):
@@ -551,14 +553,18 @@ def _directory_matches(directory, wanted):
                     raise Err(f"Too many entries to search in '{directory}'.")
                 name = entry.name.casefold()
                 if name in wanted and entry.is_file():
-                    found.add(name)
-                    if found == wanted:
+                    found[name] = Path(entry.path)
+                    if found.keys() >= wanted:
                         break
     except FileNotFoundError:
         return found
     except OSError as e:
         raise Err(f"Could not search '{directory}' for installed content: {e}") from e
     return found
+
+
+def _directory_matches(directory, wanted):
+    return set(_directory_match_paths(directory, wanted))
 
 
 def module_requirements(info, user_dir, aliases=None):
@@ -612,3 +618,126 @@ def module_requirements(info, user_dir, aliases=None):
 
     return [{"kind": kind, "name": name, "installed": filename.casefold() in found_by_folder[folder]}
             for kind, name, folder, filename in requested]
+
+
+def _hak_search_dirs(user_dir, aliases):
+    if user_dir is None:
+        raise Err("A selected installation is required to resolve HAK names.")
+    try:
+        user_dir = Path(user_dir)
+    except (TypeError, ValueError) as e:
+        raise Err("Invalid installation data folder.") from e
+    directories = []
+    alias = aliases.get("hak")
+    if alias:
+        try:
+            directories.append(Path(alias))
+        except (TypeError, ValueError) as e:
+            raise Err("Invalid hak folder alias.") from e
+    default_dir = user_dir / "hak"
+    if str(default_dir).casefold() not in {str(path).casefold() for path in directories}:
+        directories.append(default_dir)
+    return directories
+
+
+def _resolve_hak_path(name, user_dir, aliases):
+    filename = f"{name}.hak".casefold()
+    for directory in _hak_search_dirs(user_dir, aliases):
+        matches = _directory_match_paths(directory, {filename})
+        if filename in matches:
+            return matches[filename]
+    raise Err(f"HAK '{name}' is not installed in the selected installation or its aliases.")
+
+
+def _hak_inputs(module_or_hak_list):
+    if isinstance(module_or_hak_list, dict):
+        haks = module_or_hak_list.get("haks")
+        if not isinstance(haks, (list, tuple)):
+            raise Err("Module inspection data has no valid hak list.")
+        return [(hak, None) for hak in haks]
+    if isinstance(module_or_hak_list, (str, os.PathLike)):
+        items = [module_or_hak_list]
+    elif isinstance(module_or_hak_list, (list, tuple)):
+        items = list(module_or_hak_list)
+    else:
+        raise Err("Expected a module path or a list of hak files/names.")
+    if not items:
+        raise Err("Provide a module or at least one hak.")
+    try:
+        module_paths = [Path(item) for item in items if Path(item).suffix.casefold() == ".mod"]
+    except (TypeError, ValueError) as e:
+        raise Err("Invalid module or hak path.") from e
+    if module_paths:
+        if len(items) != 1 or len(module_paths) != 1 or not module_paths[0].is_file():
+            raise Err("A module path must be provided alone and must exist.")
+        return [(hak, None) for hak in inspect_module(module_paths[0])["haks"]]
+    return [(item, None) for item in items]
+
+
+def hak_conflicts(module_or_hak_list, user_dir=None, aliases=None):
+    """Index HAK resource keys in load order; report duplicates without reading payloads."""
+    if aliases is not None and not isinstance(aliases, dict):
+        raise Err("Invalid folder alias configuration.")
+    aliases = aliases or {}
+    inputs = _hak_inputs(module_or_hak_list)
+    if len(inputs) > MAX_HAK_FILES:
+        raise Err(f"Too many HAK files to compare (limit {MAX_HAK_FILES}).")
+
+    resolved = []
+    names = set()
+    for item, _ in inputs:
+        try:
+            candidate = Path(item)
+            is_file = candidate.is_file()
+        except (TypeError, ValueError, OSError) as e:
+            raise Err("Invalid hak file or resource reference.") from e
+        if is_file:
+            if candidate.suffix.casefold() != ".hak":
+                raise Err(f"Expected a .hak file, got '{candidate.name}'.")
+            path = candidate
+            name = candidate.stem
+        else:
+            raw_name = str(item).strip()
+            if raw_name.casefold().endswith(".hak"):
+                raw_name = raw_name[:-4]
+            name = _module_resref(raw_name, "hak")
+            path = _resolve_hak_path(name, user_dir, aliases)
+        name_key = name.casefold()
+        if name_key in names:
+            raise Err(f"HAK '{name}' is listed more than once.")
+        names.add(name_key)
+        resolved.append((name, path))
+
+    resource_owners = {}
+    summaries = []
+    resource_count = 0
+    for name, path in resolved:
+        archive = ErfArchive(path)
+        if archive.file_type != "HAK ":
+            raise Err(f"'{path}' is not an NWN HAK container.")
+        resource_count += len(archive.resources)
+        if resource_count > MAX_HAK_INDEX_RESOURCES:
+            raise Err(f"HAK resource index exceeds the limit ({MAX_HAK_INDEX_RESOURCES}).")
+        seen_in_hak = set()
+        for resource in archive.resources:
+            key = (resource.resref.casefold(), resource.restype)
+            if key in seen_in_hak:
+                raise Err(f"HAK '{name}' contains duplicate resource '{resource.resref}' type {resource.restype}.")
+            seen_in_hak.add(key)
+            resource_owners.setdefault(key, []).append(name)
+        summaries.append({"name": name, "resources": len(archive.resources),
+                          "conflicts_won": 0, "conflicts_lost": 0})
+
+    # NWNWiki's Content Load Order says the highest (first loaded) hakpack wins;
+    # Mod_HakList order is its load order: https://nwn.wiki/display/NWN1/Content+Load+Order
+    summary_by_name = {summary["name"]: summary for summary in summaries}
+    conflicts = []
+    for (resref, restype), owners in sorted(resource_owners.items()):
+        if len(owners) < 2:
+            continue
+        summary_by_name[owners[0]]["conflicts_won"] += 1
+        for loser in owners[1:]:
+            summary_by_name[loser]["conflicts_lost"] += 1
+        conflicts.append({"resref": resref, "restype": restype, "winner": owners[0],
+                          "owners": owners, "shadowed": owners[1:]})
+    return {"haks": summaries, "conflicts": conflicts}
