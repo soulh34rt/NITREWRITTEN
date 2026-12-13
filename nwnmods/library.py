@@ -458,6 +458,18 @@ class Library:
         from .updates import execute_update
         return execute_update(self, name, plan, **kwargs)
 
+    def export_pack(self, name):
+        from .packs import export_pack
+        return export_pack(self, name)
+
+    def plan_import_pack(self, pack, file_choices=None):
+        from .packs import plan_import_pack
+        return plan_import_pack(self, pack, file_choices)
+
+    def execute_pack_import(self, plan):
+        from .packs import execute_pack_import
+        return execute_pack_import(self, plan)
+
     def dependents(self, name):
         return [n for n, m in self.mods.items() if name in (m.get("requires") or [])]
 

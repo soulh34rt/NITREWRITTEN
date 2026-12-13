@@ -8,6 +8,7 @@ from .detection import Game, detect_all, launch, steam_workshop_items
 from .erf import hak_conflicts, inspect_module, module_requirements
 from .gui import run_gui
 from .library import Library
+from .packs import execute_pack_import, export_pack, load_pack, plan_import_pack, serialize_pack, write_pack
 
 
 def pick(args):
@@ -36,6 +37,29 @@ def _print_dependency_plan(plan):
     print("Plan is ready." if plan["ready"] else "Plan is incomplete; no installation was performed.")
 
 
+def _print_pack_plan(plan):
+    print(f"Import plan for pack: {plan['pack']['name']}")
+    print("Group order: " + (" -> ".join(plan["group_order"]) if plan["group_order"] else "(none)"))
+    for profile in plan["profiles"]:
+        print(f"  profile {profile['name']}: {len(profile['mods'])} mod(s)")
+    for item in plan["already_installed"]:
+        print(f"  already installed: {item['name']} ({item['url']})")
+    for key in plan["order"]:
+        item = plan["items_by_key"][key]
+        print(f"  install: {item['name']} [{item.get('confidence', 'exact')}] "
+              f"{item.get('file_name') or item.get('download_url') or item.get('source') or ''}")
+    for item in plan["items"]:
+        if item.get("available_files") and not item.get("download_url"):
+            print(f"  choose a file for {item['name']}:")
+            for file in item["available_files"]:
+                print(f"    {item['url']}={file['url']} ({file['name']})")
+    if plan["unresolved"]:
+        print("Unresolved:")
+        for issue in plan["unresolved"]:
+            print(f"  {issue['name']}: {issue['reason']}")
+    print("Plan is ready." if plan["ready"] else "Plan is incomplete; no installation was performed.")
+
+
 def cli(argv):
     ap = argparse.ArgumentParser(prog="nwnmods", description="Mod Manager for Neverwinter Nights")
     ap.add_argument("--version", action="version", version=f"nwnmods {VERSION}")
@@ -59,6 +83,14 @@ def cli(argv):
     hc.add_argument("items", nargs="+", metavar="module-or-hak")
     dp = sp.add_parser("deps", help="preview dependencies for a mod, module, or Vault project")
     dp.add_argument("mod")
+    ep = sp.add_parser("export-pack", help="export active Vault-linked mods as a shareable JSON pack")
+    ep.add_argument("name")
+    ep.add_argument("--output", help="write to a new file instead of stdout")
+    ip = sp.add_parser("import-pack", help="preview or import a shareable JSON pack")
+    ip.add_argument("file")
+    ip.add_argument("--yes", action="store_true", help="install the previewed pack")
+    ip.add_argument("--file-url", action="append", default=[], metavar="PROJECT_URL=FILE_URL",
+                    help="select a direct Vault file for a project with multiple files")
     sp.add_parser("updates", help="list installed Vault projects with newer updates")
     up = sp.add_parser("update", help="preview or install a newer Vault version of an installed mod")
     up.add_argument("name")
@@ -224,6 +256,34 @@ def cli(argv):
         return
     lib = Library(g.user)
     cfg = load_cfg()
+    if a.cmd == "export-pack":
+        pack = export_pack(lib, a.name)
+        if a.output:
+            path = write_pack(pack, a.output)
+            print(f"[OK] exported pack: {path}")
+        else:
+            print(serialize_pack(pack))
+        return
+    if a.cmd == "import-pack":
+        pack = load_pack(a.file)
+        file_choices = {}
+        for selection in a.file_url:
+            if "=" not in selection:
+                raise Err("Each --file-url must be PROJECT_URL=FILE_URL.")
+            project_url, download_url = selection.split("=", 1)
+            if project_url in file_choices:
+                raise Err(f"A file choice was provided twice for {project_url}.")
+            file_choices[project_url] = download_url
+        plan = plan_import_pack(lib, pack, file_choices)
+        _print_pack_plan(plan)
+        if not a.yes:
+            print("Preview only; rerun with --yes to import the pack.")
+            return
+        if not plan["ready"]:
+            raise Err("Pack plan is incomplete; resolve its items before using --yes.")
+        result = execute_pack_import(lib, plan)
+        print(f"[OK] imported pack {result['pack']}; installed {len(result['installed'])} mod(s).")
+        return
     if a.cmd == "install":
         if a.with_deps:
             if a.file_url and not (a.file.startswith("https://") or a.file.startswith("http://")):

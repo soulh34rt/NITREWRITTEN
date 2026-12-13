@@ -182,10 +182,22 @@ def _select_project_file(info, expected_name=None):
 
 
 def plan_install(library, mod, root_name=None, root_file_url=None, root_file_name=None,
-                 project_details=None, max_depth=MAX_DEPENDENCY_DEPTH):
+                 project_details=None, max_depth=MAX_DEPENDENCY_DEPTH, file_choices=None):
     """Build a preview-only dependency graph from local metadata and cached Vault data."""
     if not isinstance(max_depth, int) or isinstance(max_depth, bool) or not 0 <= max_depth <= MAX_DEPENDENCY_DEPTH:
         raise Err(f"Dependency depth must be between 0 and {MAX_DEPENDENCY_DEPTH}.")
+    if file_choices is not None and not isinstance(file_choices, dict):
+        raise Err("Invalid project file selection map.")
+    file_choices = file_choices or {}
+    if len(file_choices) > MAX_PLAN_NODES:
+        raise Err("Too many project file selections.")
+    normalized_choices = {}
+    for project_url, download_url in file_choices.items():
+        project_url = validate_vault_url(project_url)
+        if not _project_url(project_url):
+            raise Err("File selections must be keyed by Vault project URL.")
+        normalized_choices[project_url] = validate_vault_url(download_url)
+    file_choices = normalized_choices
     catalog_result = cached_vault_catalog()
     catalog = list(catalog_result or [])
     if len(catalog) > MAX_CATALOG_LOOKUPS:
@@ -225,8 +237,13 @@ def plan_install(library, mod, root_name=None, root_file_url=None, root_file_nam
 
     def installed_by_url(url):
         for name, record in library.mods.items():
-            if url and record.get("vault_url") == url:
-                return name
+            source_url = record.get("vault_url") or record.get("source", "")
+            if source_url:
+                try:
+                    if validate_vault_url(source_url) == url:
+                        return name
+                except Err:
+                    continue
         return None
 
     def create_installed_node(name):
@@ -280,23 +297,40 @@ def plan_install(library, mod, root_name=None, root_file_url=None, root_file_nam
             return None
         selected_file = None
         file_error = None
-        if selected_file_url:
+        raw_files = info.get("files", [])
+        available_files = []
+        if not isinstance(raw_files, list) or len(raw_files) > 100:
+            file_error = "invalid project file list"
+        else:
             try:
-                selected_file_url = validate_vault_url(selected_file_url)
-                selected_file = {"url": selected_file_url,
-                                 "name": _safe_download_name(selected_file_name, selected_file_url)}
+                for file in raw_files:
+                    if not isinstance(file, dict) or not isinstance(file.get("url"), str):
+                        raise Err("invalid project file entry")
+                    download_url = validate_vault_url(file["url"])
+                    available_files.append({"url": download_url,
+                                            "name": _safe_download_name(file.get("name"), download_url)})
+            except Err as e:
+                file_error = str(e)
+                available_files = []
+        selected_url = selected_file_url or file_choices.get(url)
+        if selected_url:
+            try:
+                selected_url = validate_vault_url(selected_url)
+                selected_file = next((file for file in available_files if file["url"] == selected_url), None)
+                if selected_file is None:
+                    raise Err("selected file is not listed by the Vault project")
+                if selected_file_name:
+                    selected_file["name"] = _safe_download_name(selected_file_name, selected_url)
             except Err as e:
                 file_error = str(e)
         else:
-            selected_file, file_error = _select_project_file(info, request_name)
-            if selected_file:
-                selected_file = {**selected_file,
-                                 "name": _safe_download_name(selected_file.get("name"), selected_file["url"])}
+            selected_file, file_error = _select_project_file({"files": available_files}, request_name)
         node = {"key": key, "name": name, "kind": "vault", "url": url, "source": "",
                 "download_url": selected_file["url"] if selected_file else None,
                 "file_name": selected_file["name"] if selected_file else "",
                 "confidence": confidence, "installed": False, "enabled": False, "root": is_root,
-                "dependencies": [], "requires": [], "author": info.get("fields", {}).get("Author", "")}
+                "dependencies": [], "requires": [], "author": info.get("fields", {}).get("Author", ""),
+                "available_files": available_files}
         nodes[key] = node
         if file_error:
             add_unresolved(name, file_error, "Vault project")
