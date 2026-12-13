@@ -118,6 +118,17 @@ def apply_profile_safe(lib, name, on_conflict=None):
     return None
 
 
+def guard_success(guard, fn, *args):
+    """Return whether a guarded operation completed, including operations returning None."""
+    success = object()
+
+    def run():
+        fn(*args)
+        return success
+
+    return guard(run) is success
+
+
 def basic_install(paths, cfg, on_conflict=None, games=None):
     """Install `paths` into the preferred installation without needing the full GUI.
 
@@ -1067,22 +1078,22 @@ def run_gui(initial_user=None):
 
         def enable(self):
             for n in self.selected():
-                self.guard(self.lib.enable, n, self.ask_conflict)
-                self.log(f"Enabled: {n}")
+                if guard_success(self.guard, self.lib.enable, n, self.ask_conflict):
+                    self.log(f"Enabled: {n}")
             self.refresh_all()
         
         def disable(self):
             for n in self.selected():
-                self.guard(self.lib.disable, n)
-                self.log(f"Disabled: {n}")
+                if guard_success(self.guard, self.lib.disable, n):
+                    self.log(f"Disabled: {n}")
             self.refresh_all()
         
         def remove(self):
             s = self.selected()
             if s and messagebox.askyesno("Uninstall", f"Uninstall {len(s)} mod(s)?"):
                 for n in s:
-                    self.guard(self.lib.remove, n)
-                    self.log(f"Uninstalled: {n}")
+                    if guard_success(self.guard, self.lib.remove, n):
+                        self.log(f"Uninstalled: {n}")
                 self.refresh_all()
 
         def _text_window(self, title, text):
@@ -1443,8 +1454,9 @@ def run_gui(initial_user=None):
             if self._need_lib():
                 n = simpledialog.askstring("Profile", "Profile name:")
                 if n:
-                    self.lib.save_profile(n)
-                    self.refresh_profiles()
+                    if guard_success(self.guard, self.lib.save_profile, n):
+                        self.log(f"Profile saved: {n}")
+                        self.refresh_profiles()
         
         def prof_apply(self):
             n = self.prof_name()

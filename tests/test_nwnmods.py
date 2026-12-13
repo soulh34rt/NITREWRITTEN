@@ -1258,6 +1258,34 @@ def test_cli_profile_apply_missing_profile_exits_with_message(user_dir, monkeypa
     assert "Profile 'nope' not found." in str(ei.value)
 
 
+def test_guard_success_distinguishes_successful_none_from_captured_error():
+    from nwnmods import gui
+
+    def guard(fn):
+        try:
+            return fn()
+        except nwnmods.Err:
+            return None
+
+    def fail():
+        raise nwnmods.Err("operation failed")
+
+    assert gui.guard_success(guard, lambda: None) is True
+    assert gui.guard_success(guard, fail) is False
+
+
+@pytest.mark.parametrize(("callback", "operation"), [
+    ("prof_save", "save_profile"),
+    ("enable", "enable"),
+    ("disable", "disable"),
+    ("remove", "remove"),
+])
+def test_gui_actions_only_report_success_after_guard_succeeds(callback, operation):
+    src = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+    body = src.split(f"def {callback}(self):", 1)[1].split("\n        def ", 1)[0]
+    assert f"if guard_success(self.guard, self.lib.{operation}" in body
+
+
 # --------------------------------------------------------------------------- skipped files are reported
 
 def _conflicting_mods(tmp_path, shared=3):
