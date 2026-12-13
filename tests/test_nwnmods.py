@@ -1449,13 +1449,22 @@ def _seven_zip_file(tmp_path, size):
     return p, out
 
 
-def test_7z_fallback_listing_without_sizes_rejects_oversized_archive(tmp_path, monkeypatch):
+def test_7z_fallback_listing_without_sizes_rejects_expanding_archive(tmp_path, monkeypatch):
+    # small archive on disk, expands above the total limit: the compressed size is irrelevant
     monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 50)
-    runs = _fake_external_7z(monkeypatch, _NO_SIZES_LISTING)
-    p, out = _seven_zip_file(tmp_path, 100)
+    _fake_external_7z(monkeypatch, _NO_SIZES_LISTING, written={"hak/a.hak": 30, "hak/b.hak": 30})
+    p, out = _seven_zip_file(tmp_path, 10)
     with pytest.raises(nwnmods.Err):
-        nwnmods.extract(p, out)
-    assert not any(c[1] == "x" for c in runs)  # rejected before extracting anything
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    assert list(out.iterdir()) == []
+
+
+def test_7z_fallback_does_not_reject_by_compressed_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 50)
+    _fake_external_7z(monkeypatch, _NO_SIZES_LISTING)  # extracts only 3 bytes
+    p, out = _seven_zip_file(tmp_path, 100)           # 100 B archive > 50 B limit
+    nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    assert (out / "hak" / "foo.hak").read_bytes() == b"xxx"
 
 
 def test_7z_fallback_listing_without_sizes_accepts_normal_archive(tmp_path, monkeypatch):
@@ -1473,13 +1482,13 @@ def test_7z_fallback_listing_without_sizes_validates_extracted_files(tmp_path, m
         nwnmods.extract(p, out)
 
 
-def test_7z_fallback_failed_listing_fails_closed(tmp_path, monkeypatch):
+def test_7z_fallback_failed_listing_still_measures_extracted_output(tmp_path, monkeypatch):
     monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 50)
-    runs = _fake_external_7z(monkeypatch, "", list_rc=2)
-    p, out = _seven_zip_file(tmp_path, 100)
+    _fake_external_7z(monkeypatch, "", list_rc=2, written={"hak/big.hak": 80})
+    p, out = _seven_zip_file(tmp_path, 10)
     with pytest.raises(nwnmods.Err):
-        nwnmods.extract(p, out)
-    assert not any(c[1] == "x" for c in runs)
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    assert list(out.iterdir()) == []
 
 
 def test_7z_fallback_listing_with_sizes_still_enforces_member_limit(tmp_path, monkeypatch):
@@ -1496,3 +1505,146 @@ def test_7z_fallback_listing_with_sizes_still_enforces_member_limit(tmp_path, mo
     _fake_external_7z(monkeypatch, ok)
     nwnmods.extract(p, out)
     assert (out / "hak" / "foo.hak").exists()
+
+
+# --------------------------------------------------------------------------- staged extraction (temp dir -> validate -> move)
+
+def _fake_tool(monkeypatch, tool, written, suffix_flag):
+    """Fake external extractor `tool` writing `written` into the directory it is told to extract to."""
+    from nwnmods import files as _f
+    runs = []
+    monkeypatch.setattr(_f, "find_7zip", lambda: (None, None))
+    monkeypatch.setitem(sys.modules, "py7zr", None)
+    monkeypatch.setitem(sys.modules, "rarfile", None)
+    monkeypatch.setattr(_f.shutil, "which", lambda name, *a, **k: f"/fake/{name}" if name == tool else None)
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        if "l" in cmd[1:2] or "-tf" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if suffix_flag == "-C":
+            out = Path(cmd[cmd.index("-C") + 1])
+        elif suffix_flag == "-o":
+            out = Path(next(a for a in cmd if a.startswith("-o"))[2:])
+        else:  # unrar x -y src dest/
+            out = Path(cmd[-1])
+        for name, size in written.items():
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            (out / name).write_bytes(b"x" * size)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(_f.subprocess, "run", fake_run)
+    return runs
+
+
+def _tiny(tmp_path, name):
+    p = tmp_path / name
+    p.write_bytes(b"A" * 10)
+    out = tmp_path / "dest"
+    out.mkdir()
+    return p, out
+
+
+def _assert_rejected_and_parked(out, trash):
+    assert list(out.rglob("*")) == []                                   # nothing reached the destination
+    parked = [p for p in trash.rglob("*") if p.is_file()]
+    assert parked, "the rejected extraction must be kept in trash, not deleted"
+
+
+def test_rar_bsdtar_expanding_archive_is_rejected_without_touching_destination(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 100)
+    _fake_tool(monkeypatch, "bsdtar", {"hak/a.hak": 70, "hak/b.hak": 70}, "-C")
+    p, out = _tiny(tmp_path, "m.rar")
+    with pytest.raises(nwnmods.Err, match="maximum allowed size"):
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    _assert_rejected_and_parked(out, tmp_path / "trash")
+
+
+def test_rar_bsdtar_per_file_limit_is_enforced(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_FILE_BYTES", 40)
+    _fake_tool(monkeypatch, "bsdtar", {"hak/a.hak": 70}, "-C")
+    p, out = _tiny(tmp_path, "m.rar")
+    with pytest.raises(nwnmods.Err, match="too large"):
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    _assert_rejected_and_parked(out, tmp_path / "trash")
+
+
+def test_rar_unrar_expanding_archive_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 100)
+    _fake_tool(monkeypatch, "unrar", {"hak/a.hak": 70, "hak/b.hak": 70}, "unrar")
+    p, out = _tiny(tmp_path, "m.rar")
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    _assert_rejected_and_parked(out, tmp_path / "trash")
+
+
+def test_generic_extractor_expanding_archive_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 100)
+    _fake_tool(monkeypatch, "7z", {"hak/a.hak": 70, "hak/b.hak": 70}, "-o")
+    p, out = _tiny(tmp_path, "m.cab")  # not zip/tar/7z/rar -> generic extractor
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    _assert_rejected_and_parked(out, tmp_path / "trash")
+
+
+def test_generic_extractor_too_many_entries_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_ENTRIES", 2)
+    _fake_tool(monkeypatch, "7z", {f"hak/{i}.hak": 1 for i in range(5)}, "-o")
+    p, out = _tiny(tmp_path, "m.cab")
+    with pytest.raises(nwnmods.Err, match="too many entries"):
+        nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    assert list(out.rglob("*")) == []
+
+
+def test_staged_extraction_moves_files_to_destination_when_within_limits(tmp_path, monkeypatch):
+    _fake_tool(monkeypatch, "bsdtar", {"hak/a.hak": 5, "override/b.2da": 3}, "-C")
+    p, out = _tiny(tmp_path, "m.rar")
+    (out / "hak").mkdir()
+    (out / "hak" / "old.hak").write_bytes(b"old")
+    nwnmods.extract(p, out, trash_dir=tmp_path / "trash")
+    assert (out / "hak" / "a.hak").read_bytes() == b"xxxxx"
+    assert (out / "override" / "b.2da").read_bytes() == b"xxx"
+    assert (out / "hak" / "old.hak").read_bytes() == b"old"           # existing content is merged, not wiped
+    assert not (tmp_path / "trash").exists()
+
+
+def test_small_zip_that_expands_above_the_limit_leaves_destination_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 100_000)
+    zp = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("hak/a.hak", b"\0" * 70_000)
+        z.writestr("hak/b.hak", b"\0" * 70_000)
+    assert zp.stat().st_size < 2_000                                    # tiny on disk
+    out = tmp_path / "dest"
+    out.mkdir()
+    with pytest.raises(nwnmods.Err):
+        nwnmods.extract(zp, out, trash_dir=tmp_path / "trash")
+    assert list(out.rglob("*")) == []
+
+
+def test_copy_capped_aborts_when_headers_lie(monkeypatch):
+    import io
+    from nwnmods import files as _f
+    monkeypatch.setattr(_f, "MAX_FILE_BYTES", 3 * 1024 * 1024)
+    monkeypatch.setattr(_f, "MAX_TOTAL_BYTES", 5 * 1024 * 1024)
+    big = io.BytesIO(b"\0" * (4 * 1024 * 1024))
+    with pytest.raises(nwnmods.Err, match="too large"):
+        _f._copy_capped(big, io.BytesIO(), [0])
+    ok1, ok2 = io.BytesIO(b"\0" * (3 * 1024 * 1024)), io.BytesIO(b"\0" * (3 * 1024 * 1024))
+    acc = [0]
+    _f._copy_capped(ok1, io.BytesIO(), acc)
+    with pytest.raises(nwnmods.Err, match="maximum allowed size"):
+        _f._copy_capped(ok2, io.BytesIO(), acc)
+
+
+def test_library_install_parks_rejected_extraction_in_nwnmods_trash(lib, tmp_path, monkeypatch):
+    monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 100)
+    from nwnmods import files as _f, library as _l
+    monkeypatch.setattr(_f, "MAX_TOTAL_BYTES", 100)
+    _fake_tool(monkeypatch, "7z", {"hak/a.hak": 70, "hak/b.hak": 70}, "-o")
+    p = tmp_path / "m.cab"
+    p.write_bytes(b"A" * 10)
+    with pytest.raises(nwnmods.Err):
+        lib.install(p)
+    assert [f for f in (lib.base / "trash").rglob("*") if f.is_file()]
+    assert "m" not in lib.mods

@@ -51,11 +51,11 @@ def _sync_file_limits():
     _files.MAX_TOTAL_BYTES = MAX_TOTAL_BYTES
 
 
-def extract(src, out):
+def extract(src, out, trash_dir=None):
     original = (_files.MAX_ENTRIES, _files.MAX_FILE_BYTES, _files.MAX_NAME_LEN, _files.MAX_TOTAL_BYTES)
     _sync_file_limits()
     try:
-        return _files.extract(src, out)
+        return _files.extract(src, out, trash_dir)
     finally:
         (_files.MAX_ENTRIES, _files.MAX_FILE_BYTES, _files.MAX_NAME_LEN, _files.MAX_TOTAL_BYTES) = original
 

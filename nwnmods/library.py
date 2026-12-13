@@ -174,7 +174,7 @@ class Library:
         self.user.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
-            extract(archive, t)
+            extract(archive, t, self.base / "trash")
             items = []
             for f in sorted(p for p in t.rglob("*") if p.is_file()):
                 try:

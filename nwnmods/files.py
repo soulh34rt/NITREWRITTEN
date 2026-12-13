@@ -4,8 +4,10 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -94,17 +96,26 @@ def _parse_size(size_str: str) -> int:
         return 0
 
 
-def _check_archive_on_disk(src):
-    """Fail-closed fallback when member sizes are unknown: the archive itself must fit the total limit."""
-    try:
-        src_size = Path(src).stat().st_size
-    except OSError:
-        raise Err("Could not determine the archive size.")
-    _check_total(src_size)
+def _copy_capped(srcf, dstf, acc):
+    """Copy a stream while counting; abort as soon as the per-file or accumulated limit is exceeded.
+
+    `acc` is a one-element list holding the bytes written so far by the whole extraction.
+    """
+    written = 0
+    while True:
+        chunk = srcf.read(1024 * 1024)
+        if not chunk:
+            return
+        written += len(chunk)
+        acc[0] += len(chunk)
+        if written > MAX_FILE_BYTES:
+            raise Err("Archive member too large.")
+        _check_total(acc[0])
+        dstf.write(chunk)
 
 
 def _check_extracted_sizes(out: Path):
-    """Validate what an extractor actually wrote (used when the listing gave no reliable sizes)."""
+    """Validate what an extractor actually wrote: entry count, per-file and accumulated size."""
     total = 0
     count = 0
     for p in Path(out).rglob("*"):
@@ -124,8 +135,8 @@ def _validate_7z_list_output(output: str, src=None) -> bool:
     """Validate archive sizes from 7z 'l' (list) command output.
 
     Returns True when member sizes were found and validated. Returns False when the listing carries
-    no sizes (e.g. bsdtar); the archive size on disk is then checked and the caller must validate
-    the extracted files (fail closed).
+    no sizes (e.g. bsdtar); the extracted files are then validated in the staging directory
+    (see extract()).
     """
     total = 0
     count = 0
@@ -149,11 +160,7 @@ def _validate_7z_list_output(output: str, src=None) -> bool:
                         _check_total(total)
                         count += 1
                         break
-    if count == 0:
-        if src is not None:
-            _check_archive_on_disk(src)
-        return False
-    return True
+    return count > 0
 
 
 def _validate_rar_list_output(output: str, tool: str):
@@ -377,12 +384,73 @@ def validate_members(src):
         return
 
 
-def extract(src: Path, out: Path):
+def _is_plain_file(src: Path) -> bool:
+    return src.suffix.lower() in DEST or src.suffix.lower() in {".2da", ".nss", ".ncs", ".tga", ".dds", ".mdl"}
+
+
+def _park_in_trash(path: Path, trash_dir=None):
+    """Move a rejected extraction directory into the trash (never deleted outright)."""
+    path = Path(path)
+    if not path.exists():
+        return None
+    trash = Path(trash_dir) if trash_dir else Path(tempfile.gettempdir()) / "nwnmods-trash"
+    dest = trash / f"extract-{datetime.now():%Y%m%d-%H%M%S}-{path.name}"
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(dest))
+    except OSError:
+        return None
+    return dest
+
+
+def _merge_move(src_dir: Path, dst_dir: Path):
+    """Move the contents of src_dir into dst_dir (merging directories, replacing same-named files)."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for child in sorted(src_dir.iterdir()):
+        dest = dst_dir / child.name
+        if child.is_dir() and not child.is_symlink():
+            if dest.exists() and not dest.is_dir():
+                raise Err(f"Cannot extract '{child.name}': a file with that name already exists.")
+            _merge_move(child, dest)
+        else:
+            if dest.is_dir():
+                raise Err(f"Cannot extract '{child.name}': a folder with that name already exists.")
+            if dest.exists():
+                dest.unlink()
+            shutil.move(str(child), str(dest))
+
+
+def extract(src: Path, out: Path, trash_dir=None):
+    """Extract an archive into `out`.
+
+    Archives are first extracted into a temporary staging directory whose entry count, per-file and
+    accumulated size are measured. If any limit is exceeded (or the extractor fails) the staging
+    directory is moved to `trash_dir` and nothing reaches `out`; only when everything passes are the
+    files moved to the final destination.
+    """
+    src, out = Path(src), Path(out)
+    if src.is_dir() or _is_plain_file(src):
+        return _extract_raw(src, out)
+    staging = Path(tempfile.mkdtemp(prefix="nwnmods-extract-"))
+    try:
+        _extract_raw(src, staging)
+        _strip_symlinks(staging)
+        _check_extracted_sizes(staging)
+    except BaseException:
+        _park_in_trash(staging, trash_dir)
+        raise
+    try:
+        _merge_move(staging, out)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)  # only emptied/leftover staging; content already moved
+
+
+def _extract_raw(src: Path, out: Path):
     if src.is_dir():
         shutil.copytree(src, out, dirs_exist_ok=True)
         return
     # single known file types
-    if src.suffix.lower() in DEST or src.suffix.lower() in {".2da", ".nss", ".ncs", ".tga", ".dds", ".mdl"}:
+    if _is_plain_file(src):
         if src.stat().st_size > MAX_FILE_BYTES:
             raise Err("File too large.")
         shutil.copy2(src, out / src.name)
@@ -408,6 +476,7 @@ def extract(src: Path, out: Path):
             if len(infos) > MAX_ENTRIES:
                 raise Err("Archive has too many entries.")
             total = 0
+            acc = [0]
             for m in infos:
                 _safe_member_name(m.filename)
                 if m.file_size > MAX_FILE_BYTES:
@@ -427,7 +496,7 @@ def extract(src: Path, out: Path):
                     raise Err("Archive contains insecure paths.")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(m) as srcf, open(target, "wb") as dstf:
-                    shutil.copyfileobj(srcf, dstf)
+                    _copy_capped(srcf, dstf, acc)
         _strip_symlinks(out)
         return
 
@@ -446,6 +515,7 @@ def extract(src: Path, out: Path):
                     _check_total(total)
                 if m.issym() or m.islnk() or m.isdev() or m.ischr() or m.isblk() or m.isfifo():
                     raise Err("Archive contains unsafe entry types.")
+            acc = [0]
             try:
                 t.extractall(out, filter="data")
             except TypeError:
@@ -460,7 +530,7 @@ def extract(src: Path, out: Path):
                         raise Err("Archive contains insecure paths.")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with t.extractfile(m) as srcf, open(target, "wb") as dstf:  # type: ignore
-                        shutil.copyfileobj(srcf, dstf)
+                        _copy_capped(srcf, dstf, acc)
         _strip_symlinks(out)
         return
 
@@ -496,14 +566,10 @@ def extract(src: Path, out: Path):
                         listed = _validate_7z_list_output(result.stdout, src)
                 except (subprocess.TimeoutExpired, OSError):
                     pass  # listing unavailable: fail closed below
-                if not listed:
-                    # No reliable member sizes: bound by the archive size now, verify the output after
-                    _check_archive_on_disk(src)
+                # `listed` False: no reliable member sizes; the staging directory is measured after extracting
                 subprocess.run([tool, "x", "-y", f"-o{out}", str(src)], check=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 _strip_symlinks(out)
-                if not listed:
-                    _check_extracted_sizes(out)
                 for p in out.rglob("*"):
                     try:
                         p.relative_to(out)
