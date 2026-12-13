@@ -24,7 +24,17 @@ from .detection import (Game, classify, detect_all, launch, launch_preferred,
                         open_path, select_game)
 from .files import CONTENT_DIRS, download, fetch_bytes, setup_7zip
 from .library import Library
-from .vault import VAULT_GAMES, http_get, parse_project, vault_catalog
+from .vault import VAULT_GAMES, _author_is_valid, http_get, parse_project, vault_catalog
+
+
+def _vault_fields_with_author(fields, item):
+    result = dict(fields)
+    if not _author_is_valid(result.get("Author")):
+        result.pop("Author", None)
+        author = item.get("author", "")
+        if _author_is_valid(author):
+            result["Author"] = author
+    return result
 
 
 def load_cfg():
@@ -1384,7 +1394,8 @@ def run_gui(initial_user=None):
 
         def _vault_details(self, it, info):
             lines = [info["title"] or it["title"], ""]
-            lines += [f"{k}: {v}" for k, v in info["fields"].items()]
+            fields = _vault_fields_with_author(info["fields"], it)
+            lines += [f"{k}: {v}" for k, v in fields.items()]
             lines += ["", info["desc"] or it["desc"]]
             if not info["files"]:
                 lines += ["", "(No direct download link available. Use 'Open Page'.)"]

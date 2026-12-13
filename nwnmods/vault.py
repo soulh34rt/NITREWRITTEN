@@ -271,6 +271,27 @@ class _Blocks(HTMLParser):
 
 FIELD_LABELS = {"Category": "Category", "Game": "Game", "Requirements": "Requirements",
                 "Language": "Language", "Tags": "Tags", "Permissions": "Permissions"}
+AUTHOR_LABELS = ("Author", "Submitted by", "Created by")
+
+
+def _author_is_valid(value) -> bool:
+    return isinstance(value, str) and any(char.isalnum() for char in value)
+
+
+def _clean_author(value: str) -> str:
+    author = _norm(value)
+    while author and not author[0].isalnum():
+        author = author[1:].lstrip()
+    match = re.match(r"(.+?)(?:,|\s+on\s|$)", author, re.I)
+    author = match.group(1).strip(" \t:;,-") if match else author.strip(" \t:;,-")
+    return author if _author_is_valid(author) else ""
+
+
+def _is_project_field_label(block: str) -> bool:
+    labels = (*FIELD_LABELS, *AUTHOR_LABELS, "Description")
+    value = block.strip().rstrip(": ").lower()
+    return value in {label.lower() for label in labels} or any(
+        block.lower().startswith(f"{label.lower()}:") for label in labels)
 
 
 def parse_project(html: str, url: str) -> dict:
@@ -298,10 +319,24 @@ def parse_project(html: str, url: str) -> dict:
             if b.lower().startswith(label.lower() + ":") and len(b) > len(label) + 1:
                 fields[key] = b[len(label) + 1:].strip()
                 break
-    for b in blocks:
-        m = re.match(r"(?:Author|Submitted by|Created by)\s*:?\s*(.+?)(?:,|\s+on\s|$)", b, re.I)
-        if m:
-            fields["Author"] = m.group(1).strip()
+    for i, block in enumerate(blocks):
+        match = re.match(r"^(?:Author|Submitted by|Created by)\s*:\s*(.*)$", block, re.I)
+        if match:
+            value = match.group(1)
+        elif block.strip().lower() in {label.lower() for label in AUTHOR_LABELS}:
+            value = ""
+        else:
+            continue
+        author = _clean_author(value)
+        if not author:
+            for candidate in blocks[i + 1:]:
+                if _is_project_field_label(candidate):
+                    break
+                author = _clean_author(candidate)
+                if author:
+                    break
+        if author:
+            fields["Author"] = author
             break
     files, seen = [], set()
     pats = (r'<a\b[^>]*href="([^"]*pubdlcnt\.php\?[^\"]*fid=\d+[^\"]*)"[^>]*>(.*?)</a>',

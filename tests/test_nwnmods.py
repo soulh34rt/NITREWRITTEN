@@ -1107,6 +1107,39 @@ def test_parse_project_title_and_description():
     assert "desc" in info
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ("<div>Author: Jane Doe</div>", "Jane Doe"),
+    ("<div>Author:</div><div>:</div><div>Jane Doe</div>", "Jane Doe"),
+    ("<div>Author: :</div>", None),
+])
+def test_parse_project_author_formats_and_punctuation(body, expected):
+    info = nwnmods.parse_project(f"<html><title>Project</title><body>{body}</body></html>", "https://example.test/project")
+
+    assert info["fields"].get("Author") == expected
+
+
+@pytest.mark.parametrize(("fields", "catalog_author"), [
+    ({}, "Catalog Author"),
+    ({"Author": ""}, "Catalog Author"),
+    ({"Author": ":"}, "Catalog Author"),
+    ({"Author": "..."}, "Catalog Author"),
+])
+def test_vault_detail_author_falls_back_to_catalog(fields, catalog_author):
+    from nwnmods import gui as gui_mod
+
+    rendered = gui_mod._vault_fields_with_author(fields, {"author": catalog_author})
+
+    assert rendered["Author"] == catalog_author
+
+
+def test_vault_detail_author_prefers_valid_project_author():
+    from nwnmods import gui as gui_mod
+
+    rendered = gui_mod._vault_fields_with_author({"Author": "Project Author"}, {"author": "Catalog Author"})
+
+    assert rendered["Author"] == "Project Author"
+
+
 def test_http_get_raises_on_network_error(monkeypatch):
     """http_get should raise on connection errors, not crash."""
     def fake_open(*a, **kw):
