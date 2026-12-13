@@ -48,7 +48,12 @@ jobs:
           pyinstaller --onefile --noconsole --name NITREWRITTEN \
             --add-data "resources:resources" --add-data "resources/tools:tools" nwnmods.py
       - name: Smoke test CLI
-        run: dist/NITREWRITTEN --help
+        run: |
+          expected="nwnmods $(python -c 'from nwnmods._common import VERSION; print(VERSION)')"
+          version="$(dist/NITREWRITTEN --version)"
+          printf '%s\n' "$version"
+          test "$version" = "$expected"
+          dist/NITREWRITTEN --help
       - name: Smoke test bundled extraction
         run: |
           python - <<'PY'
