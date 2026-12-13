@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 import tarfile
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -228,8 +227,8 @@ def test_script_and_package_entrypoints_operate_on_temporary_user(tmp_path):
     assert installed.returncode == 0, installed.stderr
     listed = subprocess.run([sys.executable, "-m", "nwnmods", *common, "list"], cwd=root,
                             capture_output=True, text=True, check=True)
-    removed = subprocess.run([sys.executable, "-m", "nwnmods", *common, "remove", "cli-mod"], cwd=root,
-                             capture_output=True, text=True, check=True)
+    subprocess.run([sys.executable, "-m", "nwnmods", *common, "remove", "cli-mod"], cwd=root,
+                   capture_output=True, text=True, check=True)
 
     assert "cli-mod" in installed.stdout
     assert "cli-mod" in listed.stdout
@@ -986,8 +985,6 @@ def test_gui_run_gui_raises_without_display(monkeypatch):
     tk = pytest.importorskip("tkinter")
     from nwnmods import gui as gui_mod
 
-    original_init = tk.Tk.__init__
-
     def fake_init(self, *a, **kw):
         raise tk.TclError("no display name and no $DISPLAY variable")
 
@@ -1667,7 +1664,7 @@ def test_copy_capped_aborts_when_headers_lie(monkeypatch):
 
 def test_library_install_parks_rejected_extraction_in_nwnmods_trash(lib, tmp_path, monkeypatch):
     monkeypatch.setattr(nwnmods, "MAX_TOTAL_BYTES", 100)
-    from nwnmods import files as _f, library as _l
+    from nwnmods import files as _f
     monkeypatch.setattr(_f, "MAX_TOTAL_BYTES", 100)
     _fake_tool(monkeypatch, "7z", {"hak/a.hak": 70, "hak/b.hak": 70}, "-o")
     p = tmp_path / "m.cab"

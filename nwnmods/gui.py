@@ -2,14 +2,11 @@
 
 import base64
 import io
-import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
-import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -21,20 +18,13 @@ except ImportError:  # pragma: no cover - depends on the Python build
     tk = filedialog = messagebox = simpledialog = ttk = None
 
 from . import config as _config
-from . import files as _files
-from . import vault as _vault
 from ._common import (AUTHOR, Err, REPO_URL, STATE_COLORS, STATE_LABELS, STATE_SYMBOLS,
-                      STEAM_APPID_EE, SYS, VERSION, about_text, conflict_partners,
-                      group_conflicts, mod_state, skipped_report)
-from .detection import (Game, classify, detect_all, documents_dir, ee_user_dir, launch, launch_preferred,
-                        open_path, other_bases, safe_dirs, select_game, steam_libraries,
-                        steam_workshop_items)
-from .files import (CONTENT_DIRS, DEST, IGNORE_EXT, IGNORE_NAMES, KNOWN, LOWER_DIRS,
-                    download, extract, fetch_bytes, map_path, setup_7zip)
+                      SYS, VERSION, conflict_partners, mod_state, skipped_report)
+from .detection import (Game, classify, detect_all, launch, launch_preferred,
+                        open_path, select_game)
+from .files import CONTENT_DIRS, download, fetch_bytes, setup_7zip
 from .library import Library
-from .vault import (FIELD_LABELS, VAULT, VAULT_CACHE_DEFAULT_MB, VAULT_GAMES, http_get,
-                    parse_catalog, parse_project, vault_cache_clear, vault_cache_dir,
-                    vault_cache_get, vault_cache_put, vault_cache_size, vault_catalog)
+from .vault import VAULT_GAMES, http_get, parse_project, vault_catalog
 
 
 def load_cfg():

@@ -556,17 +556,16 @@ def _extract_raw(src: Path, out: Path):
         for tool in tools:
             if shutil.which(tool) or Path(tool).is_file():
                 # Pre-extraction size validation via "l" (list) command
-                listed = False
                 try:
                     result = subprocess.run(
                         [tool, "l", str(src)],
                         capture_output=True, text=True, timeout=30
                     )
                     if result.returncode == 0:
-                        listed = _validate_7z_list_output(result.stdout, src)
+                        _validate_7z_list_output(result.stdout, src)
                 except (subprocess.TimeoutExpired, OSError):
                     pass  # listing unavailable: fail closed below
-                # `listed` False: no reliable member sizes; the staging directory is measured after extracting
+                # The staged directory is measured after extraction if listing is unavailable.
                 subprocess.run([tool, "x", "-y", f"-o{out}", str(src)], check=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 _strip_symlinks(out)
