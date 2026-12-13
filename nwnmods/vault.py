@@ -6,7 +6,7 @@ import time
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 from . import config
 from ._common import Err, MAX_TOTAL_BYTES, UA
@@ -16,6 +16,14 @@ VAULT = "https://neverwintervault.org"
 VAULT_GAMES = {"NWN:EE": "nwnee", "NWN 1": "nwn1", "All": "all"}
 VAULT_TTL = 6 * 3600  # catalog is cached for 6h to avoid excessive requests
 VAULT_CACHE_DEFAULT_MB = 200  # default disk cache limit for Vault images
+MAX_CATALOG_PAGES = 2000
+
+
+class CatalogResult(list):
+    def __init__(self, items=(), complete=True, reason=None):
+        super().__init__(items)
+        self.complete = complete
+        self.reason = reason
 
 
 # --------------------------------------------------------------------------- image disk cache
@@ -178,24 +186,56 @@ def parse_catalog(html: str, base: str):
     return p.items, (urljoin(base, htmlmod.unescape(m.group(1))) if m else None)
 
 
-def vault_catalog(game: str, force=False) -> list:
+def _catalog_order_url(url: str) -> str:
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    query["order"] = ["created"]
+    query["sort"] = ["desc"]
+    return urlunparse(parsed._replace(query=urlencode(sorted(query.items()), doseq=True)))
+
+
+def vault_catalog(game: str, force=False, progress=None) -> CatalogResult:
     cache = config.CFG.parent / f"vault_{game}.json"
     if not force and cache.exists() and time.time() - cache.stat().st_mtime < VAULT_TTL:
         try:
-            return json.loads(cache.read_text(encoding="utf-8"))
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("complete") is True and isinstance(data.get("items"), list):
+                return CatalogResult(data["items"])
         except Exception:
             pass
-    items, url, seen = [], f"{VAULT}/catalog/{game}", set()
-    while url and url not in seen and len(seen) < 80:
+    items, url, seen = [], _catalog_order_url(f"{VAULT}/catalog/{game}"), set()
+    complete, reason = True, None
+    while url:
+        if url in seen:
+            complete, reason = False, "Pagination cycle detected."
+            break
+        if len(seen) >= MAX_CATALOG_PAGES:
+            complete, reason = False, f"Catalog page limit reached ({MAX_CATALOG_PAGES})."
+            break
         seen.add(url)
-        got, url = parse_catalog(http_get(url), url)
+        if progress:
+            try:
+                progress(len(seen))
+            except Exception:
+                pass
+        try:
+            html = http_get(url)
+            got, next_url = parse_catalog(html, url)
+        except Exception as e:  # noqa: BLE001
+            complete, reason = False, str(e)
+            break
         items += got
+        url = _catalog_order_url(next_url) if next_url else None
     items = list({i["url"]: i for i in items}.values())
-    if not items:
+    if not items and complete:
         raise Err("Could not read Vault catalog (offline or site changed?).")
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
-    return items
+    if complete:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"complete": True, "items": items}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+    return CatalogResult(items, complete, reason)
 
 
 class _Blocks(HTMLParser):

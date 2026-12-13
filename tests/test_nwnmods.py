@@ -953,6 +953,149 @@ def test_parse_catalog_empty():
     assert next_url is None
 
 
+def _catalog_page(index, next_href=None):
+    next_link = f'<li class="pager-next"><a href="{next_href}">Next</a></li>' if next_href else ""
+    return (f'<table><tr><td><a href="/project/nwnee/mods/project-{index}">Project {index}</a></td>'
+            f'<td>Author {index}</td><td>Description</td><td>2026-01-01</td><td>1</td></tr></table>{next_link}')
+
+
+def _catalog_next_href(page):
+    return f"/catalog/nwnee?order=created&amp;page={page}&amp;sort=desc"
+
+
+def _catalog_cache(tmp_path, monkeypatch):
+    from nwnmods import vault as vault_mod
+    monkeypatch.setattr(vault_mod.config, "CFG", tmp_path / "config.json")
+    return vault_mod, tmp_path / "vault_nwnee.json"
+
+
+def test_vault_catalog_fetches_more_than_80_pages_and_caches_complete(tmp_path, monkeypatch):
+    vault_mod, cache = _catalog_cache(tmp_path, monkeypatch)
+    pages = {
+        page: _catalog_page(page, _catalog_next_href(page + 1) if page < 80 else None)
+        for page in range(81)
+    }
+    calls = []
+
+    def fake_http_get(url):
+        calls.append(url)
+        from urllib.parse import parse_qs, urlparse
+        page = int(parse_qs(urlparse(url).query).get("page", [0])[0])
+        return pages[page]
+
+    monkeypatch.setattr(vault_mod, "http_get", fake_http_get)
+    progress = []
+    result = vault_mod.vault_catalog("nwnee", progress=progress.append)
+
+    assert len(result) == 81
+    assert result.complete is True
+    assert len(calls) == 81
+    assert calls[0] == f"{vault_mod.VAULT}/catalog/nwnee?order=created&sort=desc"
+    assert progress == list(range(1, 82))
+    assert json.loads(cache.read_text(encoding="utf-8")) == {"complete": True, "items": list(result)}
+
+
+def test_vault_catalog_marks_link_cycle_incomplete_without_caching(tmp_path, monkeypatch):
+    vault_mod, cache = _catalog_cache(tmp_path, monkeypatch)
+    first_url = f"{vault_mod.VAULT}/catalog/nwnee?order=created&sort=desc"
+    pages = {
+        first_url: _catalog_page(0, _catalog_next_href(1)),
+        f"{vault_mod.VAULT}/catalog/nwnee?order=created&page=1&sort=desc":
+            _catalog_page(1, "/catalog/nwnee?sort=desc&amp;order=created"),
+    }
+    monkeypatch.setattr(vault_mod, "http_get", lambda url: pages[url])
+
+    result = vault_mod.vault_catalog("nwnee", force=True)
+
+    assert len(result) == 2
+    assert result.complete is False
+    assert not cache.exists()
+
+
+def test_vault_catalog_network_failure_returns_partial_without_caching(tmp_path, monkeypatch):
+    vault_mod, cache = _catalog_cache(tmp_path, monkeypatch)
+    first_url = f"{vault_mod.VAULT}/catalog/nwnee?order=created&sort=desc"
+
+    def fake_http_get(url):
+        if url == first_url:
+            return _catalog_page(0, _catalog_next_href(1))
+        raise nwnmods.Err("offline")
+
+    monkeypatch.setattr(vault_mod, "http_get", fake_http_get)
+    result = vault_mod.vault_catalog("nwnee", force=True)
+
+    assert [item["title"] for item in result] == ["Project 0"]
+    assert result.complete is False
+    assert result.reason == "offline"
+    assert not cache.exists()
+
+
+def test_vault_catalog_does_not_replace_complete_cache_with_partial_result(tmp_path, monkeypatch):
+    vault_mod, cache = _catalog_cache(tmp_path, monkeypatch)
+    old_cache = {"complete": True, "items": [{"url": "previous-complete-catalog"}]}
+    cache.write_text(json.dumps(old_cache), encoding="utf-8")
+    first_url = f"{vault_mod.VAULT}/catalog/nwnee?order=created&sort=desc"
+
+    def fake_http_get(url):
+        if url == first_url:
+            return _catalog_page(0, _catalog_next_href(1))
+        raise nwnmods.Err("offline")
+
+    monkeypatch.setattr(vault_mod, "http_get", fake_http_get)
+    result = vault_mod.vault_catalog("nwnee", force=True)
+
+    assert result.complete is False
+    assert json.loads(cache.read_text(encoding="utf-8")) == old_cache
+
+
+def test_vault_catalog_ignores_legacy_cache_without_complete_marker(tmp_path, monkeypatch):
+    vault_mod, cache = _catalog_cache(tmp_path, monkeypatch)
+    cache.write_text(json.dumps([{"title": "legacy partial"}]), encoding="utf-8")
+    calls = []
+
+    def fake_http_get(url):
+        calls.append(url)
+        return _catalog_page(0)
+
+    monkeypatch.setattr(vault_mod, "http_get", fake_http_get)
+    result = vault_mod.vault_catalog("nwnee")
+
+    assert calls == [f"{vault_mod.VAULT}/catalog/nwnee?order=created&sort=desc"]
+    assert [item["title"] for item in result] == ["Project 0"]
+    assert result.complete is True
+    assert json.loads(cache.read_text(encoding="utf-8"))["complete"] is True
+
+
+def test_vault_catalog_page_limit_returns_incomplete_without_caching(tmp_path, monkeypatch):
+    vault_mod, cache = _catalog_cache(tmp_path, monkeypatch)
+    monkeypatch.setattr(vault_mod, "MAX_CATALOG_PAGES", 2, raising=False)
+    calls = []
+
+    def fake_http_get(url):
+        calls.append(url)
+        from urllib.parse import parse_qs, urlparse
+        page = int(parse_qs(urlparse(url).query).get("page", [0])[0])
+        return _catalog_page(page, _catalog_next_href(page + 1))
+
+    monkeypatch.setattr(vault_mod, "http_get", fake_http_get)
+    result = vault_mod.vault_catalog("nwnee", force=True)
+
+    assert len(calls) == 2
+    assert len(result) == 2
+    assert result.complete is False
+    assert not cache.exists()
+
+
+def test_gui_vault_reports_page_progress_and_incomplete_catalog():
+    source = (Path(nwnmods.__file__).parent / "gui.py").read_text(encoding="utf-8")
+    load = source.split("def vault_load(self, force=False):", 1)[1].split("\n        def ", 1)[0]
+    filter_body = source.split("def vault_filter(self):", 1)[1].split("\n        def ", 1)[0]
+
+    assert "Loading page {page}" in load
+    assert "progress(page)" in load
+    assert "catalog incomplete; Refresh to retry" in filter_body
+
+
 def test_parse_project_title_and_description():
     html = """
     <html><head><title>Test Mod | Neverwinter Vault</title></head><body>

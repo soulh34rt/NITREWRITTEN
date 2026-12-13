@@ -180,6 +180,7 @@ def run_gui(initial_user=None):
             self.games, self.game, self.lib = [], None, None
             self.vault_items, self.vault_info, self.vault_sel = [], {}, None
             self.vault_shown, self.vault_busy, self.vault_sort, self._img = [], False, ("posted", True), None
+            self.vault_incomplete = False
             self.v_dark = tk.BooleanVar(value=self.cfg.get("dark_mode", False))
             self.v_lower = tk.BooleanVar(value=self.cfg["lowercase"])
             self.v_convert_bik = tk.BooleanVar(value=self.cfg.get("convert_bik", True))
@@ -1312,18 +1313,24 @@ def run_gui(initial_user=None):
             if self.vault_busy:
                 return
             self.vault_busy = True
-            self.v_lbl.configure(text="Loading catalog...")
+            self.v_lbl.configure(text="Loading page 1...")
             game = VAULT_GAMES[self.v_game.get()]
-            
-            def ok(items):
+
+            def progress(page):
+                self.after(0, lambda page=page: self.v_lbl.configure(text=f"Loading page {page}..."))
+
+            def ok(result):
                 self.vault_busy = False
-                self.vault_items = items
-                self.v_cat.configure(values=["(All)"] + sorted({i["cat"] for i in items if i["cat"]}))
+                self.vault_items = result
+                self.vault_incomplete = not result.complete
+                self.v_cat.configure(values=["(All)"] + sorted({i["cat"] for i in result if i["cat"]}))
                 self.v_cat.set("(All)")
-                self.log(f"Vault: {len(items)} projects ({self.v_game.get()})")
+                self.log(f"Vault: {len(result)} projects ({self.v_game.get()})")
+                if self.vault_incomplete:
+                    self.log(f"Vault catalog incomplete: {result.reason or 'Refresh to retry.'}")
                 self.vault_filter()
 
-            self.bg(lambda: vault_catalog(game, force), lambda i: ok(i))
+            self.bg(lambda: vault_catalog(game, force, progress), ok)
 
         def vault_sort_by(self, col):
             cur, desc = self.vault_sort
@@ -1344,7 +1351,10 @@ def run_gui(initial_user=None):
             for n, i in enumerate(self.vault_shown):
                 self.tv_vault.insert("", "end", iid=str(n),
                                      values=(i["title"], i["cat"], i["author"], i["posted"], i["votes"]))
-            self.v_lbl.configure(text=f"{len(rows)} results" if self.vault_items else "")
+            status = f"{len(rows)} results" if self.vault_items or self.vault_incomplete else ""
+            if self.vault_incomplete:
+                status += " — catalog incomplete; Refresh to retry"
+            self.v_lbl.configure(text=status)
 
         def _vtext(self, txt):
             self.v_det.configure(state="normal")
