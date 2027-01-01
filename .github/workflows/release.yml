@@ -60,7 +60,7 @@ jobs:
           if ($process.HasExited) { throw "Windows executable exited before the smoke-test wait completed" }
           Stop-Process -Id $process.Id -Force
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/NITREWRITTEN.exe
         env:
@@ -129,7 +129,7 @@ jobs:
             exit 1
           fi
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/NITREWRITTEN-linux
